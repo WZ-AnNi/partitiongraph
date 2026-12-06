@@ -4,8 +4,9 @@ Status of every item in the project's final acceptance criteria, with the eviden
 that supports each claim. Anything not verified is marked **NOT VERIFIED** rather
 than described as done.
 
-Last full verification: build + typecheck + 319 tests + real-browser benchmark +
-playground smoke test, all green.
+Last full verification (2026-12-06, this machine): **15/15 builds**, typecheck clean,
+**463 passed / 2 skipped**, real-browser benchmark matrix, playground smoke test —
+all green.
 
 ---
 
@@ -58,9 +59,10 @@ playground smoke test, all green.
 | Sigma.js works | **Met** | 56 tests; verified in real Chrome (world↔screen agreement < 1e-4 px). |
 | G6 works | **Met** | 56 tests against real G6 v5 under jsdom + `@napi-rs/canvas` (not mocked). |
 | PixiJS works | **Met** | 54 tests including 12 in real headless Chrome WebGL. |
-| All three share one Core | **Met** | Same `PartitionGraphEngine`, enforced by the architecture test. |
-| All three share one Dataset | **Met** | Identical checksums per scale across all backends. |
-| All three share one Layout Result | **Met** | The engine produces the layout once; adapters only render the resulting frame. |
+| Spiderweb works (WebGPU primary, WebGL2 fallback) | **Met** | 36 tests in `tests/renderer-spiderweb/`, including real Chrome on **both** paths (draw counts, hit ids, region labels, and painted pixels counted from the canvas), plus the playground smoke test on both paths. |
+| All backends share one Core | **Met** | Same `PartitionGraphEngine`, enforced by the architecture test. |
+| All backends share one Dataset | **Met** | Identical checksums per scale across all backends. |
+| All backends share one Layout Result | **Met** | The engine produces the layout once; adapters only render the resulting frame. |
 
 ## F. Benchmark
 
@@ -78,9 +80,9 @@ playground smoke test, all green.
 | Requirement | Status | Evidence |
 |---|---|---|
 | Installable | **Met** | `npm install` (npm workspaces). |
-| Buildable | **Met** | `node scripts/build-all.mjs` — all 9 packages + 3 renderers build. |
+| Buildable | **Met** | `node scripts/build-all.mjs` — 15 build targets (packages, 4 renderers, compute, benchmark), all green. |
 | Runnable | **Met** | Playground verified in real Chrome: 60 FPS, 10 valid regions. |
-| Testable | **Met** | `npx vitest run` → 319 passed, 2 skipped. |
+| Testable | **Met** | `npx vitest run` → 463 passed, 2 skipped (34 files). |
 | Complete documentation | **Met** | README + architecture + geometry + API + performance (1,026 lines). |
 | No critical placeholder implementations | **Met** | Enforced by test: no TODO/FIXME markers or placeholder bodies in shipped source. |
 
@@ -97,12 +99,17 @@ Stated plainly rather than glossed over:
 3. **2 skipped tests** are official-WebGL-only suites needing a Playwright browser
    bundle that is not installed. The Pixi GPU suite *does* run (12 tests in real
    WebGL), and Sigma/G6 were verified in Chrome through the independent harness.
-4. **WebGPU renderer not implemented.** `RendererCapabilities.gpu` and the adapter
-   contract admit one; Pixi's WGSL shader source is drafted but not wired. This was
-   explicitly out of scope for phase one.
-5. **No text labels in the Pixi backend** (`labels: false`), no native hit testing
-   in any backend (adapters implement their own grids) — both advertised honestly in
-   each adapter's `capabilities`.
+4. **The Pixi adapter is still Canvas/WebGL, not WebGPU.** The WebGPU renderer exists
+   as the separate `@partitiongraph/spiderweb` adapter (primary WebGPU path with a
+   WebGL2 fallback, benchmarked and tested in real Chrome); Pixi's WGSL draft was not
+   wired because spiderweb supersedes that goal.
+5. **Labels and hit testing are adapter-side, not "native".** Spiderweb draws region
+   labels with a transparent 2D overlay above the GPU canvas (a glyph atlas would add
+   the sprite system this renderer exists to avoid), and every adapter hit-tests with
+   an exact uniform grid: measured **0.73 µs/query at 5,000 nodes** (grid rebuild
+   1.2 ms, only when the scene changes). A GPU round trip is ~0.1-1 ms and the
+   `hitTest` contract is synchronous, so moving it to compute would be 150-1000x
+   slower — declined on evidence, not skipped. Pixi still reports `labels: false`.
 6. **Long-run behaviour** (>60 s, thermal/GC) is not characterised.
 7. **G6's DTS emission** requires a hand-authored `public-types.d.mts` because
    G6 v5's transitive declarations contain a default-export mismatch; the runtime

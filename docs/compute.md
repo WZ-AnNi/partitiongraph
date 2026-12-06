@@ -186,10 +186,15 @@ above the 4k-cell point.
 
 ### Environment notes
 
-- `webAssemblyThreads: true` in Node (SharedArrayBuffer exists natively), but
-  **SIMD reported false** in this Node build via the `WebAssembly.validate` probe.
-  The WASM SIMD path therefore reports itself unavailable rather than silently
-  degrading.
+- `webAssemblyThreads: true` in Node (SharedArrayBuffer exists natively) and
+  `webAssemblySimd: true` — **after fixing a real bug in the probe itself**: the
+  hand-written SIMD test module was malformed (its code-section length did not match
+  the body), so `WebAssembly.validate` returned `false` on every engine and the SIMD
+  backend was silently unreachable. The probe is now
+  `(func (result v128) (v128.const i32x4 0 0 0 0))`, needs no memory or imports, and
+  is asserted by `tests/compute/capability-probes.test.ts` against both a
+  SIMD-capable validator and a stub that rejects SIMD. Because the failure mode was
+  "an accelerator quietly never runs", the test checks the result in both directions.
 - **WebGPU is unavailable in Node** (no `navigator.gpu`) and is only measurable in a
   real browser. The browser harness measures it there.
 
@@ -227,8 +232,31 @@ honest result and it is informative:
   the reference, which uses `Math.exp` — so the honest trade was to stay exact and
   slower. The scheduler therefore never routes bubble-field to WASM; it prefers the
   GPU above 65k cells and the CPU below that.
-- **WASM SIMD reports itself unavailable**, because the scalar artifact was built and
-  the SIMD variant deliberately refuses to start rather than pretending to be SIMD.
+- **WASM SIMD is measurable on this machine** once the probe is correct. The SIMD
+  artifact is a separate wasm module (a module containing `v128` fails to *instantiate*
+  on engines without the proposal, so the probe has to happen before instantiation —
+  see `crate/compute-wasm/build.mjs`). Measured winners by total time at 2,000 nodes
+  (`bench-results/compute-bench.md`, 2026-12-06, Node v24.5.0):
+
+  | kernel | best backend | total ms | vs TypeScript |
+  |---|---|---:|---:|
+  | force-simulation | wasm-simd | 5.840 | 1.74x |
+  | collision-candidates | wasm-simd | 0.214 | 3.50x |
+  | polygon-distance-batch | wasm | 0.572 | 2.24x |
+  | polygon-intersection-batch | wasm-simd | 0.014 | 3.26x |
+  | polygon-offset-batch | wasm-simd | 0.029 | 4.90x |
+  | bubble-field | wasm | 6.119 | 1.20x |
+  | marching-squares | wasm | 0.056 | 11.03x |
+  | constraint-projection | wasm | 0.010 | 16.92x |
+  | spatial-hash-build | wasm | 0.054 | 2.35x |
+  | quadtree-build | typescript | 0.842 | 1.00x |
+  | spline-batch | wasm-simd | 0.013 | 3.54x |
+  | vector-ops-batch | wasm-simd | 0.018 | 2.50x |
+
+  SIMD wins four kernels outright and is a modest improvement over scalar WASM; the
+  kernels are memory- and branch-bound more than ALU-bound, so scalar WASM already
+  captures most of the win. `quadtree-build` stays on TypeScript: pointer-chasing
+  construction is not a WASM win, and the scheduler keeps it on the CPU.
 
 Every kernel is validated against the TypeScript reference by
 `tests/compute/wasm.test.ts`: structural results (collision pairs, marching

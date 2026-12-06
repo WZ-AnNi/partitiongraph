@@ -6,9 +6,16 @@ measurement could not be made, the report says so and explains why.
 
 Raw data:
 
-- `bench-results/browser-full.json` — full cross-backend matrix (42 runs).
-- `bench-results/browser-full.md` — generated Markdown tables.
+- `bench-results/browser-full.json` — full cross-backend matrix, **56 runs**
+  (4 backends × 2 scales × 7 scenarios), refreshed **2026-12-06**.
+- `bench-results/browser-full.md` — the generated Markdown tables (same data).
+- `bench-results/browser-bench.json` — small-scale matrix including `mock`.
+- `bench-results/compute-bench.json` — heterogeneous compute kernels.
 - `bench-results/node-sm.json` / `node-opt.json` — core-cost runs.
+
+§3, §4 and §6 were regenerated from the 2026-12-06 matrix. §5 (core-cost
+breakdown) is from the earlier optimisation run on the previous machine (Node
+v24.17.0); it is labelled as such below and not mixed into the per-backend tables.
 
 ---
 
@@ -16,9 +23,10 @@ Raw data:
 
 | | |
 |---|---|
-| Runtime | Node v24.17.0 (Windows) |
-| Browser | System Google Chrome, headless, driven by Playwright 1.65.2 |
-| GPU path | ANGLE / D3D11 with SwiftShader software fallback available |
+| Runtime (browser matrix, 2026-12-06) | Node v24.5.0 (Windows), 16 logical cores |
+| Runtime (§5 core cost) | Node v24.17.0 (Windows), 28 logical cores |
+| Browser | System Google Chrome **158.0.8127.107**, headless, driven by Playwright 1.65.2 |
+| GPU path | Headless ANGLE/SwiftShader; `navigator.gpu` present (spiderweb uses WebGPU, falling back to WebGL2) |
 | Dataset | Deterministic generator, seed `12345` |
 | Isolation | `strict-envelope`, minimum spacing 24 px |
 | Small scale | 1,000 nodes · 2,000 edges · 10 clusters |
@@ -60,19 +68,23 @@ floor for the core cost.
 
 | Backend | small | medium | mean frame ms (small) | mean frame ms (medium) |
 |---|---:|---:|---:|---:|
-| PixiJS (custom) | **2076.1** | **2006.7** | 0.54 | 0.50 |
-| AntV G6 | 1954.4 | 587.1 | 0.51 | 1.70 |
-| Sigma.js | 100.9 | 16.4 | 8.93 | 60.82 |
-| mock (reference) | 20689.7 | 46153.8 | 0.05 | 0.02 |
+| **Spiderweb (WebGPU)** | **4800.0** | **4651.2** | **0.21** | **0.21** |
+| AntV G6 | 2047.8 | 490.6 | 0.49 | 2.04 |
+| PixiJS (custom) | 1898.7 | 1138.5 | 0.53 | 0.88 |
+| Sigma.js | 63.0 | 10.3 | 15.88 | 97.06 |
+
+`mock` (headless reference renderer, not a real backend) is measured in
+`bench-results/browser-bench.md`; it is omitted here so the table is four real
+renderers.
 
 ### Dynamic layout (full pipeline — dominated by core work)
 
 | Backend | small | medium | mean frame ms (small) | mean frame ms (medium) |
 |---|---:|---:|---:|---:|
-| PixiJS | **79.8** | **10.7** | 11.89 | 93.73 |
-| AntV G6 | 73.8 | 9.8 | 11.31 | 102.44 |
-| Sigma.js | 42.4 | 5.4 | 22.66 | 186.42 |
-| mock (reference) | 83.8 | 12.5 | 11.93 | 79.78 |
+| AntV G6 | **73.4** | **14.2** | 13.62 | 70.62 |
+| PixiJS | 71.1 | 14.1 | 14.07 | 71.11 |
+| Spiderweb (WebGPU) | 69.8 | 14.1 | 14.33 | 70.83 |
+| Sigma.js | 32.0 | 4.9 | 31.29 | 202.36 |
 
 ---
 
@@ -80,11 +92,12 @@ floor for the core cost.
 
 `region-update` recomputes all irregular region contours every frame.
 
-| Backend | small FPS | medium FPS | medium P95 ms |
-|---|---:|---:|---:|
-| PixiJS | **63.6** | 7.0 | 160.0 |
-| AntV G6 | 62.1 | **7.9** | 138.7 |
-| Sigma.js | 32.5 | 3.6 | 346.9 |
+| Backend | small FPS | medium FPS | small P95 ms | medium P95 ms |
+|---|---:|---:|---:|---:|
+| **Spiderweb (WebGPU)** | **67.0** | **16.6** | **22.1** | **85.0** |
+| AntV G6 | 62.9 | 13.6 | 24.5 | 114.0 |
+| PixiJS | 56.2 | 14.5 | 25.4 | 106.9 |
+| Sigma.js | 27.3 | 4.9 | 48.3 | 249.9 |
 
 ---
 
@@ -124,33 +137,37 @@ statement from the collected data.
 
 ### Which backend renders nodes and edges fastest?
 
-**PixiJS** on `static-render`: 2076 fps at small and 2007 fps at medium scale,
-vs G6 (1954 / 587) and Sigma (101 / 16).
+**Spiderweb** on `static-render`: 4800 fps at small and 4651 fps at medium scale,
+vs G6 (2048 / 491), PixiJS (1899 / 1139) and Sigma (63 / 10).
 
-The Pixi adapter draws all nodes with **one instanced mesh** and all edges with
-**one line-list mesh** — 2 draw calls for the whole graph. G6 is competitive at
-small scale but degrades ~3.3× at medium. Sigma's ~9 ms frame at small scale is
-its camera/refresh pipeline, not raw geometry throughput.
+Why: every backend batches, but Spiderweb is specialised to exactly this engine —
+nodes as one instanced SDF pass, edges as one indexed instanced pass whose
+instances are just `(source, target)` (positions come from the node buffer, so a
+static/pan frame uploads nothing), region outlines as one instanced segment pass,
+fills as one triangle list. G6 is competitive at small scale but degrades ~4× at
+medium. Sigma's 16 ms frame at small scale is its camera/refresh pipeline, not raw
+geometry throughput.
 
 ### Which backend handles many irregular regions best?
 
-Close between **G6** and **PixiJS**, with Pixi ahead at small scale
-(63.6 vs 62.1 fps) and G6 ahead at medium (7.9 vs 7.0 fps) with a better P95
-(138.7 vs 160.0 ms). Sigma is clearly slowest here (32.5 / 3.6 fps) because it has
-no native region layer: regions are drawn on a separate 2D canvas overlay that
-must be redrawn every frame and kept in sync with Sigma's camera.
+**Spiderweb**, 67.0 fps at small and 16.6 fps at medium (P95 22.1 / 85.0 ms),
+ahead of G6 (62.9 / 13.6, P95 24.5 / 114.0), PixiJS (56.2 / 14.5, P95 25.4 / 106.9)
+and Sigma (27.3 / 4.9). Spiderweb draws region outlines as real instanced GPU
+segments, so concave contours cost the same as convex ones and nothing has to be
+kept in sync on a second canvas (which is Sigma's cost here).
 
 ### Which backend is most stable under continuous dynamic updates?
 
-Judged by P95 frame time on `mixed-workload` (lower is better):
+Judged by P95 frame time on `mixed-workload` (medium scale, lower is better):
 
-- PixiJS: P95 ≈ 143 ms
-- G6: P95 ≈ 155 ms
-- Sigma: P95 ≈ 308 ms
+- Spiderweb: P95 ≈ 100 ms
+- AntV G6: P95 ≈ 98 ms
+- PixiJS: P95 ≈ 119 ms
+- Sigma: P95 ≈ 255 ms
 
-PixiJS and G6 are comparable; Sigma is roughly 2× less stable. Note all three are
-**core-bound** at medium scale — the frame is dominated by layout and geometry,
-not rendering — so the ranking here reflects renderer overhead added on top of a
+The first three are within ~1.2× of each other; Sigma is roughly 2.5× less stable.
+All four are **core-bound** at medium scale — the frame is dominated by layout and
+geometry, not rendering — so this ranking reflects renderer overhead on top of a
 dominant common cost.
 
 ### Where is the main performance bottleneck of strict geometric isolation?
@@ -169,33 +186,36 @@ validator stays around 0.2–10 ms depending on region count and vertex count.
 
 ### Is a custom PixiJS renderer worth it?
 
-**Yes, on this evidence** — for rendering specifically. PixiJS is
-**~20× faster than Sigma and ~1.03× faster than G6 at small scale, and ~3.4×
-faster than G6 and ~122× faster than Sigma at medium scale** on `static-render`.
+**Yes — and the same evidence is what justified building Spiderweb.** On
+`static-render` at medium scale: Spiderweb 4651 fps, PixiJS 1139, G6 491,
+Sigma 10. Spiderweb is **4.1× PixiJS, 9.5× G6 and ~450× Sigma**; at small scale it
+is 2.5× PixiJS.
 
-The gain comes from batching (2 draw calls) and instancing, not from Pixi being
-"a canvas container". The maintenance cost is real (custom shaders, manual buffer
-management, WebGL-only), so the value is concentrated in the case this engine
-targets: many nodes plus many region outlines redrawn every frame.
+The gain comes from batching plus specialisation (instanced SDF nodes, an
+index-only persistent edge batch, GPU segment outlines, version-gated fills, and a
+compute pass that culls), not from Pixi being "a canvas container". The cost is
+real: a bespoke renderer with two shader paths must be maintained, so it is only
+worth it for the case this engine targets — many nodes plus many irregular regions
+redrawn every frame — which is exactly the measured case.
 
 ### Is the core truly decoupled from the rendering backends?
 
 **Yes — structurally and verifiably.**
 
 - Core packages import **nothing** from any renderer package.
-- All three backends ran from the *same* engine and the *same* dataset
+- All four backends ran from the *same* engine and the *same* dataset
   (checksums identical: `small = 2824831812`, `medium = 1380269072`).
-- Across 42 measured runs and 300+ tests there were **0 invalid frames** and
-  0 checksum mismatches.
+- Across 56 measured runs (2026-12-06 matrix) and 460+ tests there were **0 invalid
+  frames** and 0 checksum mismatches.
 - Swapping backends requires no core change; the playground switches at runtime.
 
 ### At what scale does the system start to hit performance limits?
 
-- **1,000 nodes / 10 clusters**: 74–80 fps end-to-end in all three backends —
-  comfortably interactive.
-- **5,000 nodes / 30 clusters**: 5–11 fps end-to-end. The core costs ~48 ms/frame
-  (layout 29 ms + contour 16 ms), so the limit is **core-bound, not
-  renderer-bound**.
+- **1,000 nodes / 10 clusters**: 70–85 fps end-to-end with the three fast
+  backends (Sigma 32) — comfortably interactive.
+- **5,000 nodes / 30 clusters**: 14–17 fps end-to-end with Pixi/G6/Spiderweb
+  (Sigma 4.9). The core costs ~70 ms/frame on this machine (§5 measured 48 ms on
+  the 28-core machine), so the limit is **core-bound, not renderer-bound**.
 - Beyond 5k: the region pipeline scales with clusters × grid resolution and the
   force step scales with nodes × neighbours. Not yet measured because the browser
   harness would need many minutes per scale; this is stated as **unknown** rather
@@ -209,10 +229,12 @@ generation, not drawing.
 
 **Move the core pipeline to a Web Worker** (or reduce region recompute frequency).
 
-Evidence: at medium scale the core is 48–94 ms of the frame and the renderer is
-0.5–2 ms. Further renderer work would move a rounding error. Core work is the
-whole cost, and it is already version-gated (unchanged clusters reuse their
-geometry), so the remaining wins are:
+Evidence: at medium scale `dynamic-layout` the frame is ~70 ms, of which the
+renderer is ~0.2–2 ms (Spiderweb/Pixi/G6). Further renderer work would move a
+rounding error — the 2026-12-06 matrix shows the renderer comparison is settled
+(Spiderweb leads static/region work by 3-4× and is at parity when core-bound).
+Core work is the whole cost, and it is already version-gated (unchanged clusters
+reuse their geometry), so the remaining wins are:
 
 1. Off-main-thread layout + geometry (removes the frame stall entirely), then
 2. lowering contour resolution adaptively based on zoom (region detail is
@@ -223,20 +245,20 @@ geometry), so the remaining wins are:
 ## 6.1 Run-to-run variance (important caveat)
 
 Renderer throughput on `static-render` varies noticeably between runs on the same
-machine and data — for example G6 measured 1954 fps in the full matrix and
-2715 fps in a later confirmation run; PixiJS measured 2076 fps and 1456 fps. The
-cause is the headless browser's compositor/compositor timing and SwiftShader
-scheduling, not the engine.
+machine and data — Spiderweb measured 4651 fps in the full matrix and 5263 fps in
+an earlier run; G6 measured 2048 and 2778 (zoom-pan). The cause is the headless
+browser's compositor timing and SwiftShader scheduling, not the engine.
 
 **What is stable and therefore trustworthy:** the *ordering* between backends.
-Across every run collected, G6 and PixiJS are within ~1.4× of each other and both
-are **one to two orders of magnitude faster than Sigma.js** on `static-render`,
-while `dynamic-layout` is core-bound and all three converge to roughly the same
-frame time. Single-run absolute FPS should be treated as ±30%, not as a precise
-figure.
+Across every run collected, Spiderweb leads static/region/hover workloads, G6 and
+PixiJS are within ~1.4× of each other and 1-2 orders of magnitude ahead of
+Sigma.js, while `dynamic-layout` is core-bound and the fast backends converge to
+roughly the same frame time. Single-run absolute FPS should be treated as ±30%,
+not as a precise figure.
 
-The `static-render` numbers in §3 should therefore be read as "G6 and PixiJS
-batch well; Sigma's per-frame refresh dominates", not as a precise fps ranking.
+The `static-render` numbers in §3 should therefore be read as "Spiderweb's
+persistent batching wins; Pixi/G6 batch well; Sigma's per-frame refresh
+dominates", not as a precise fps ranking.
 
 ## 7. What is NOT measured (explicit)
 

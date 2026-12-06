@@ -1,6 +1,6 @@
 # PartitionGraph Engine — Benchmark Report
 
-Generated: 2026-12-03T02:49:55.674Z
+Generated: 2026-12-06T05:50:53.231Z
 
 Isolation mode: `strict-envelope`, minimum spacing: 24px
 
@@ -12,47 +12,52 @@ Scales: small — Seeds: 12345
 
 | Backend | Frames | Observed FPS | Mean ms | P50 | P95 | P99 | Renderer ms | Core ms | Valid |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| pixi | 120 | 90.3 | 11.07 | 10.10 | 13.90 | 16.59 | 2.31 | 8.76 | yes |
-| sigma | 120 | 48.0 | 20.83 | 19.90 | 26.91 | 29.50 | 12.20 | 8.62 | yes |
-| g6 | 120 | 101.6 | 9.84 | 9.15 | 13.40 | 14.70 | 1.58 | 8.25 | yes |
+| sigma | 120 | 31.3 | 31.96 | 30.35 | 41.18 | 46.89 | 21.20 | 10.75 | yes |
+| g6 | 120 | 63.5 | 15.74 | 14.35 | 23.76 | 27.22 | 3.58 | 12.15 | yes |
+| pixi | 120 | 66.4 | 15.07 | 13.20 | 23.94 | 29.89 | 3.72 | 11.34 | yes |
+| spiderweb | 120 | 77.0 | 12.98 | 11.85 | 18.93 | 22.90 | 2.02 | 10.95 | yes |
 
 ### region-update @ small
 
 | Backend | Frames | Observed FPS | Mean ms | P50 | P95 | P99 | Renderer ms | Core ms | Valid |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| pixi | 90 | 95.0 | 10.52 | 9.55 | 12.97 | 17.46 | 2.03 | 8.48 | yes |
-| sigma | 90 | 48.3 | 20.70 | 20.45 | 23.75 | 27.84 | 11.94 | 8.76 | yes |
-| g6 | 90 | 97.3 | 10.27 | 9.60 | 13.45 | 15.47 | 1.64 | 8.63 | yes |
+| sigma | 90 | 28.8 | 34.71 | 33.80 | 42.98 | 48.17 | 23.26 | 11.43 | yes |
+| g6 | 90 | 70.7 | 14.14 | 13.30 | 19.65 | 22.80 | 2.99 | 11.14 | yes |
+| pixi | 90 | 66.7 | 14.98 | 12.95 | 21.40 | 30.34 | 3.47 | 11.50 | yes |
+| spiderweb | 90 | 75.9 | 13.17 | 11.90 | 18.53 | 20.60 | 1.79 | 11.38 | yes |
 
 ### static-render @ small
 
 | Backend | Frames | Observed FPS | Mean ms | P50 | P95 | P99 | Renderer ms | Core ms | Valid |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| pixi | 60 | 1456.3 | 0.68 | 0.10 | 0.60 | 14.11 | 0.67 | 0.01 | yes |
-| sigma | 60 | 97.9 | 10.21 | 9.40 | 14.17 | 26.61 | 10.19 | 0.01 | yes |
-| g6 | 60 | 2714.9 | 0.37 | 0.20 | 0.40 | 4.33 | 0.37 | 0.00 | yes |
+| sigma | 60 | 66.0 | 15.15 | 13.50 | 20.85 | 38.73 | 15.13 | 0.01 | yes |
+| g6 | 60 | 2006.7 | 0.50 | 0.25 | 0.60 | 5.56 | 0.49 | 0.00 | yes |
+| pixi | 60 | 2238.8 | 0.44 | 0.10 | 0.71 | 7.41 | 0.44 | 0.00 | yes |
+| spiderweb | 60 | 4651.2 | 0.21 | 0.10 | 0.20 | 3.48 | 0.20 | 0.01 | yes |
 
 ## Findings
 
 ### Which backend renders nodes and edges fastest?
 
-g6 leads on observed FPS on static-render (2714.9 fps vs sigma 97.9 fps).
+spiderweb leads on observed FPS on static-render (4651.2 fps vs sigma 66.0 fps).
 
 Evidence:
 
-- pixi@small: 1456.3 fps, mean 0.68ms, p95 0.60ms
-- sigma@small: 97.9 fps, mean 10.21ms, p95 14.17ms
-- g6@small: 2714.9 fps, mean 0.37ms, p95 0.40ms
+- sigma@small: 66.0 fps, mean 15.15ms, p95 20.85ms
+- g6@small: 2006.7 fps, mean 0.50ms, p95 0.60ms
+- pixi@small: 2238.8 fps, mean 0.44ms, p95 0.71ms
+- spiderweb@small: 4651.2 fps, mean 0.21ms, p95 0.20ms
 
 ### Which backend handles many irregular regions best?
 
-g6 leads on observed FPS on region-update (97.3 fps vs sigma 48.3 fps).
+spiderweb leads on observed FPS on region-update (75.9 fps vs sigma 28.8 fps).
 
 Evidence:
 
-- pixi@small: 95.0 fps, mean 10.52ms, p95 12.97ms
-- sigma@small: 48.3 fps, mean 20.70ms, p95 23.75ms
-- g6@small: 97.3 fps, mean 10.27ms, p95 13.45ms
+- sigma@small: 28.8 fps, mean 34.71ms, p95 42.98ms
+- g6@small: 70.7 fps, mean 14.14ms, p95 19.65ms
+- pixi@small: 66.7 fps, mean 14.98ms, p95 21.40ms
+- spiderweb@small: 75.9 fps, mean 13.17ms, p95 18.53ms
 
 ### Which backend is most stable under continuous dynamic updates?
 
@@ -64,17 +69,17 @@ Evidence:
 
 ### Is a custom PixiJS renderer worth it?
 
-Roughly equivalent: PixiJS 547.2 fps vs libraries 518.0 fps (within 15%). The custom renderer's value is control over region layers rather than raw throughput.
+Yes in this environment: the custom PixiJS renderer averages 790.6 fps vs 377.8 fps for the libraries, a 109% gain. The gain comes from batched region/node drawing and avoiding per-element scene objects.
 
 Evidence:
 
-- pixi static-render@small: 1456.3 fps, p95 0.60ms
-- pixi dynamic-layout@small: 90.3 fps, p95 13.90ms
-- pixi region-update@small: 95.0 fps, p95 12.97ms
-- sigma static-render@small: 97.9 fps, p95 14.17ms
-- g6 static-render@small: 2714.9 fps, p95 0.40ms
-- sigma dynamic-layout@small: 48.0 fps, p95 26.91ms
-- g6 dynamic-layout@small: 101.6 fps, p95 13.40ms
+- pixi static-render@small: 2238.8 fps, p95 0.71ms
+- pixi dynamic-layout@small: 66.4 fps, p95 23.94ms
+- pixi region-update@small: 66.7 fps, p95 21.40ms
+- sigma static-render@small: 66.0 fps, p95 20.85ms
+- g6 static-render@small: 2006.7 fps, p95 0.60ms
+- sigma dynamic-layout@small: 31.3 fps, p95 41.18ms
+- g6 dynamic-layout@small: 63.5 fps, p95 23.76ms
 
 ### Is the core truly decoupled from every rendering backend?
 
@@ -82,21 +87,21 @@ Yes, by construction and verified by the benchmark: every backend is driven by t
 
 Evidence:
 
-- 3 backends measured: pixi, sigma, g6
+- 4 backends measured: sigma, g6, pixi, spiderweb
 - identical dataset checksums per scale: small: 1 checksum (identical)
 - core packages have zero renderer imports (enforced by tsconfig path isolation)
 
 ### At what scale does the system start to hit performance limits?
 
-Average FPS by scale — small: 527.8 fps. The slowest measured scale was "small" at 527.8 fps; below ~30 fps would indicate the practical limit for that backend.
+Average FPS by scale — small: 786.9 fps. The slowest measured scale was "small" at 786.9 fps; below ~30 fps would indicate the practical limit for that backend.
 
 Evidence:
 
-- small (1000 nodes / 2000 edges / 10 clusters): 527.8 fps mean, p95 13.29ms
+- small (1000 nodes / 2000 edges / 10 clusters): 786.9 fps mean, p95 19.39ms
 
 ### What is the most valuable optimisation direction next?
 
-Core work dominates (52ms vs 43ms of rendering across 9 runs). Next step: move the force/geometry pipeline to a worker, or reduce region recompute frequency with version-gated incremental updates.
+Core work dominates (91ms vs 78ms of rendering across 12 runs). Next step: move the force/geometry pipeline to a worker, or reduce region recompute frequency with version-gated incremental updates.
 
 Evidence:
 

@@ -1,6 +1,6 @@
 # PartitionGraph Engine — Benchmark Report
 
-Generated: 2026-12-03T02:31:27.102Z
+Generated: 2026-12-06T05:50:30.570Z
 
 Isolation mode: `strict-envelope`, minimum spacing: 24px
 
@@ -12,72 +12,79 @@ Scales: small — Seeds: 12345
 
 | Backend | Frames | Observed FPS | Mean ms | P50 | P95 | P99 | Renderer ms | Core ms | Valid |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| pixi | 120 | 84.1 | 11.89 | 10.85 | 14.31 | 17.03 | 2.66 | 9.23 | yes |
-| sigma | 120 | 44.1 | 22.66 | 21.75 | 28.86 | 35.16 | 13.01 | 9.65 | yes |
-| g6 | 120 | 88.4 | 11.31 | 10.45 | 16.12 | 17.32 | 2.10 | 9.21 | yes |
-| mock | 120 | 83.8 | 11.93 | 10.70 | 17.31 | 18.28 | 0.03 | 11.89 | yes |
+| sigma | 120 | 30.2 | 33.09 | 31.75 | 48.80 | 55.61 | 21.87 | 11.22 | yes |
+| g6 | 120 | 73.1 | 13.67 | 12.95 | 20.11 | 24.91 | 2.98 | 10.68 | yes |
+| pixi | 120 | 73.1 | 13.68 | 11.95 | 18.71 | 21.38 | 3.40 | 10.27 | yes |
+| mock | 120 | 97.0 | 10.30 | 9.15 | 15.42 | 17.20 | 0.03 | 10.26 | yes |
+| spiderweb | 120 | 84.4 | 11.84 | 10.80 | 17.30 | 23.05 | 1.75 | 10.09 | yes |
 
 ### mixed-workload @ small
 
 | Backend | Frames | Observed FPS | Mean ms | P50 | P95 | P99 | Renderer ms | Core ms | Valid |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| pixi | 120 | 63.5 | 15.75 | 13.95 | 20.12 | 24.03 | 3.11 | 12.63 | yes |
-| sigma | 120 | 32.8 | 30.48 | 28.65 | 37.82 | 43.08 | 17.63 | 12.82 | yes |
-| g6 | 120 | 64.2 | 15.57 | 14.60 | 19.91 | 22.32 | 2.61 | 12.90 | yes |
-| mock | 120 | 75.9 | 13.17 | 12.00 | 17.90 | 18.20 | 0.04 | 13.12 | yes |
+| sigma | 120 | 32.6 | 30.69 | 29.65 | 38.62 | 43.50 | 20.80 | 9.86 | yes |
+| g6 | 120 | 80.7 | 12.39 | 11.35 | 18.61 | 21.86 | 2.66 | 9.71 | yes |
+| pixi | 120 | 79.6 | 12.56 | 11.35 | 16.61 | 17.89 | 3.01 | 9.54 | yes |
+| mock | 120 | 104.5 | 9.57 | 8.70 | 13.90 | 14.66 | 0.03 | 9.53 | yes |
+| spiderweb | 120 | 88.8 | 11.26 | 10.50 | 15.70 | 17.63 | 1.61 | 9.63 | yes |
 
 ### region-update @ small
 
 | Backend | Frames | Observed FPS | Mean ms | P50 | P95 | P99 | Renderer ms | Core ms | Valid |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| pixi | 90 | 63.6 | 15.72 | 13.60 | 19.60 | 27.62 | 3.19 | 12.52 | yes |
-| sigma | 90 | 32.5 | 30.74 | 29.05 | 36.06 | 45.56 | 17.75 | 12.99 | yes |
-| g6 | 90 | 62.1 | 16.10 | 14.80 | 20.56 | 25.07 | 2.76 | 13.32 | yes |
-| mock | 90 | 77.3 | 12.93 | 11.60 | 16.90 | 17.23 | 0.02 | 12.90 | yes |
+| sigma | 90 | 32.4 | 30.89 | 28.90 | 39.35 | 43.97 | 20.36 | 10.52 | yes |
+| g6 | 90 | 78.0 | 12.82 | 11.65 | 17.76 | 19.78 | 2.57 | 10.24 | yes |
+| pixi | 90 | 63.3 | 15.80 | 13.15 | 23.39 | 33.94 | 3.73 | 12.07 | yes |
+| mock | 90 | 96.1 | 10.40 | 8.95 | 15.51 | 16.69 | 0.03 | 10.36 | yes |
+| spiderweb | 90 | 82.1 | 12.17 | 10.80 | 17.80 | 19.92 | 1.64 | 10.53 | yes |
 
 ### static-render @ small
 
 | Backend | Frames | Observed FPS | Mean ms | P50 | P95 | P99 | Renderer ms | Core ms | Valid |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| pixi | 60 | 1851.9 | 0.54 | 0.10 | 0.51 | 10.29 | 0.53 | 0.00 | yes |
-| sigma | 60 | 112.0 | 8.93 | 7.95 | 12.11 | 24.17 | 8.90 | 0.01 | yes |
-| g6 | 60 | 2027.0 | 0.49 | 0.30 | 0.71 | 4.37 | 0.49 | 0.00 | yes |
-| mock | 60 | 20689.7 | 0.05 | 0.00 | 0.11 | 0.61 | 0.05 | 0.00 | yes |
+| sigma | 60 | 54.4 | 18.38 | 17.30 | 26.68 | 47.68 | 18.34 | 0.02 | yes |
+| g6 | 60 | 1690.1 | 0.59 | 0.30 | 0.61 | 7.01 | 0.58 | 0.00 | yes |
+| pixi | 60 | 1812.7 | 0.55 | 0.20 | 0.81 | 8.37 | 0.53 | 0.01 | yes |
+| mock | 60 | 17647.1 | 0.05 | 0.00 | 0.20 | 0.34 | 0.05 | 0.00 | yes |
+| spiderweb | 60 | 3797.5 | 0.26 | 0.10 | 0.20 | 4.22 | 0.26 | 0.00 | yes |
 
 ## Findings
 
 ### Which backend renders nodes and edges fastest?
 
-mock leads on observed FPS on static-render (20689.7 fps vs sigma 112.0 fps).
+mock leads on observed FPS on static-render (17647.1 fps vs sigma 54.4 fps).
 
 Evidence:
 
-- pixi@small: 1851.9 fps, mean 0.54ms, p95 0.51ms
-- sigma@small: 112.0 fps, mean 8.93ms, p95 12.11ms
-- g6@small: 2027.0 fps, mean 0.49ms, p95 0.71ms
-- mock@small: 20689.7 fps, mean 0.05ms, p95 0.11ms
+- sigma@small: 54.4 fps, mean 18.38ms, p95 26.68ms
+- g6@small: 1690.1 fps, mean 0.59ms, p95 0.61ms
+- pixi@small: 1812.7 fps, mean 0.55ms, p95 0.81ms
+- mock@small: 17647.1 fps, mean 0.05ms, p95 0.20ms
+- spiderweb@small: 3797.5 fps, mean 0.26ms, p95 0.20ms
 
 ### Which backend handles many irregular regions best?
 
-mock leads on observed FPS on region-update (77.3 fps vs sigma 32.5 fps).
+mock leads on observed FPS on region-update (96.1 fps vs sigma 32.4 fps).
 
 Evidence:
 
-- pixi@small: 63.6 fps, mean 15.72ms, p95 19.60ms
-- sigma@small: 32.5 fps, mean 30.74ms, p95 36.06ms
-- g6@small: 62.1 fps, mean 16.10ms, p95 20.56ms
-- mock@small: 77.3 fps, mean 12.93ms, p95 16.90ms
+- sigma@small: 32.4 fps, mean 30.89ms, p95 39.35ms
+- g6@small: 78.0 fps, mean 12.82ms, p95 17.76ms
+- pixi@small: 63.3 fps, mean 15.80ms, p95 23.39ms
+- mock@small: 96.1 fps, mean 10.40ms, p95 15.51ms
+- spiderweb@small: 82.1 fps, mean 12.17ms, p95 17.80ms
 
 ### Which backend is most stable under continuous dynamic updates?
 
-mock leads on P95 frame time on mixed-workload (lower is better) (75.9 fps vs sigma 32.8 fps).
+mock leads on P95 frame time on mixed-workload (lower is better) (104.5 fps vs sigma 32.6 fps).
 
 Evidence:
 
-- pixi@small: 63.5 fps, mean 15.75ms, p95 20.12ms
-- sigma@small: 32.8 fps, mean 30.48ms, p95 37.82ms
-- g6@small: 64.2 fps, mean 15.57ms, p95 19.91ms
-- mock@small: 75.9 fps, mean 13.17ms, p95 17.90ms
+- sigma@small: 32.6 fps, mean 30.69ms, p95 38.62ms
+- g6@small: 80.7 fps, mean 12.39ms, p95 18.61ms
+- pixi@small: 79.6 fps, mean 12.56ms, p95 16.61ms
+- mock@small: 104.5 fps, mean 9.57ms, p95 13.90ms
+- spiderweb@small: 88.8 fps, mean 11.26ms, p95 15.70ms
 
 ### Where is the main performance bottleneck of strict geometric isolation?
 
@@ -85,18 +92,18 @@ Evidence:
 
 ### Is a custom PixiJS renderer worth it?
 
-Yes in this environment: the custom PixiJS renderer averages 515.7 fps vs 307.9 fps for the libraries, a 68% gain. The gain comes from batched region/node drawing and avoiding per-element scene objects.
+Yes in this environment: the custom PixiJS renderer averages 507.2 fps vs 258.9 fps for the libraries, a 96% gain. The gain comes from batched region/node drawing and avoiding per-element scene objects.
 
 Evidence:
 
-- pixi static-render@small: 1851.9 fps, p95 0.51ms
-- pixi dynamic-layout@small: 84.1 fps, p95 14.31ms
-- pixi region-update@small: 63.6 fps, p95 19.60ms
-- pixi mixed-workload@small: 63.5 fps, p95 20.12ms
-- sigma static-render@small: 112.0 fps, p95 12.11ms
-- g6 static-render@small: 2027.0 fps, p95 0.71ms
-- sigma dynamic-layout@small: 44.1 fps, p95 28.86ms
-- g6 dynamic-layout@small: 88.4 fps, p95 16.12ms
+- pixi static-render@small: 1812.7 fps, p95 0.81ms
+- pixi dynamic-layout@small: 73.1 fps, p95 18.71ms
+- pixi region-update@small: 63.3 fps, p95 23.39ms
+- pixi mixed-workload@small: 79.6 fps, p95 16.61ms
+- sigma static-render@small: 54.4 fps, p95 26.68ms
+- g6 static-render@small: 1690.1 fps, p95 0.61ms
+- sigma dynamic-layout@small: 30.2 fps, p95 48.80ms
+- g6 dynamic-layout@small: 73.1 fps, p95 20.11ms
 
 ### Is the core truly decoupled from every rendering backend?
 
@@ -104,21 +111,21 @@ Yes, by construction and verified by the benchmark: every backend is driven by t
 
 Evidence:
 
-- 4 backends measured: pixi, sigma, g6, mock
+- 5 backends measured: sigma, g6, pixi, mock, spiderweb
 - identical dataset checksums per scale: small: 1 checksum (identical)
 - core packages have zero renderer imports (enforced by tsconfig path isolation)
 
 ### At what scale does the system start to hit performance limits?
 
-Average FPS by scale — small: 1590.8 fps. The slowest measured scale was "small" at 1590.8 fps; below ~30 fps would indicate the practical limit for that backend.
+Average FPS by scale — small: 1304.9 fps. The slowest measured scale was "small" at 1304.9 fps; below ~30 fps would indicate the practical limit for that backend.
 
 Evidence:
 
-- small (1000 nodes / 2000 edges / 10 clusters): 1590.8 fps mean, p95 17.43ms
+- small (1000 nodes / 2000 edges / 10 clusters): 1304.9 fps mean, p95 18.30ms
 
 ### What is the most valuable optimisation direction next?
 
-Core work dominates (143ms vs 75ms of rendering across 16 runs). Next step: move the force/geometry pipeline to a worker, or reduce region recompute frequency with version-gated incremental updates.
+Core work dominates (155ms vs 106ms of rendering across 20 runs). Next step: move the force/geometry pipeline to a worker, or reduce region recompute frequency with version-gated incremental updates.
 
 Evidence:
 

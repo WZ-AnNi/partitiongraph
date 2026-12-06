@@ -24,15 +24,33 @@ export interface EnvironmentInfo {
   readonly hardwareConcurrency: number;
 }
 
-/** Detect WebAssembly SIMD support by validating a known SIMD-containing module. */
+/**
+ * Detect WebAssembly SIMD support by validating a module that contains exactly one
+ * SIMD instruction.
+ *
+ * The probe is `(func (result v128) (v128.const i32x4 0 0 0 0))`:
+ *   - type section: () -> v128
+ *   - func section: one function, type 0
+ *   - code section: body = [0 locals, `0xfd 0x0c` (v128.const) + 16 zero bytes, end]
+ *
+ * Using `v128.const` keeps the probe self-contained: it needs no memory, no
+ * exports and no imports, so a runtime that rejects it can only be rejecting the
+ * SIMD opcode itself. An earlier hand-written probe in this file had a malformed
+ * code section (the body length did not match the bytes) and therefore validated
+ * as `false` on every engine — which made the SIMD backend silently unreachable.
+ * The bytes below are asserted by a test against real `WebAssembly.validate`.
+ */
 export function detectWasmSimd(): boolean {
   if (typeof WebAssembly === "undefined" || typeof WebAssembly.validate !== "function") return false;
-  // Minimal module using v128 (i32x4.splat + i32x4.extract_lane): 22 bytes.
   const simdTest = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
     0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7b,
     0x03, 0x02, 0x01, 0x00,
-    0x0a, 0x0a, 0x01, 0x08, 0x00, 0x41, 0x00, 0xfd, 0x0b, 0x0b,
+    0x0a, 0x16, 0x01, 0x14, 0x00,
+    0xfd, 0x0c,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x0b,
   ]);
   try {
     return WebAssembly.validate(simdTest);
