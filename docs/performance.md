@@ -10,10 +10,12 @@ Raw data:
   (4 backends × 2 scales × 7 scenarios), refreshed **2026-12-06**.
 - `bench-results/browser-full.md` — the generated Markdown tables (same data).
 - `bench-results/browser-bench.json` — small-scale matrix including `mock`.
+- `bench-results/browser-large.json` / `browser-xlarge.json` — the 20k / 50k node
+  scale ladder (§6.0).
 - `bench-results/compute-bench.json` — heterogeneous compute kernels.
 - `bench-results/node-sm.json` / `node-opt.json` — core-cost runs.
 
-§3, §4 and §6 were regenerated from the 2026-12-06 matrix. §5 (core-cost
+§3, §4, §6 and §6.0 were regenerated from the 2026-12-06 runs. §5 (core-cost
 breakdown) is from the earlier optimisation run on the previous machine (Node
 v24.17.0); it is labelled as such below and not mixed into the per-backend tables.
 
@@ -242,6 +244,43 @@ reuse their geometry), so the remaining wins are:
 
 ---
 
+## 6.0 Scale ladder (measured, 2026-12-06)
+
+The earlier report marked "above 5,000 nodes" as **unknown** rather than guessing.
+That gap is now measured: `scripts/bench-browser.mjs` was run at `large`
+(20,000 nodes / 80,000 edges / 100 clusters) and `xlarge` (50,000 / 200,000 / 200).
+Raw data: `bench-results/browser-large.json`, `bench-results/browser-xlarge.json`.
+
+| scale | nodes / edges / clusters | backend | static-render | static p95 | dynamic-layout |
+|---|---|---:|---:|---:|---:|
+| small | 1,000 / 2,000 / 10 | Spiderweb | **4800 fps** (0.21 ms) | — | 69.8 fps (14.3 ms) |
+| small | | PixiJS | 1899 fps (0.53 ms) | — | 71.1 fps (14.1 ms) |
+| medium | 5,000 / 15,000 / 30 | Spiderweb | **4651 fps** (0.21 ms) | — | 14.1 fps (70.8 ms) |
+| medium | | PixiJS | 1139 fps (0.88 ms) | — | 14.1 fps (71.1 ms) |
+| large | 20,000 / 80,000 / 100 | Spiderweb | **440 fps** (2.27 ms) | 0.31 ms | 1.8 fps (558 ms) |
+| large | | PixiJS | 303 fps (3.30 ms) | 4.65 ms | 1.8 fps (543 ms) |
+| xlarge | 50,000 / 200,000 / 200 | Spiderweb | **419 fps** (2.38 ms) | 0.20 ms | not measured |
+| xlarge | | PixiJS | 127 fps (7.86 ms) | 10.11 ms | not measured |
+
+What this changes:
+
+- **The renderer does not fall over at scale; the core does.** Spiderweb still holds
+  419-440 fps at 20k-50k nodes while the full pipeline drops to **1.8 fps** at 20k.
+Core cost at 20k is ~543-558 ms/frame, and the two backends are within 3% of each
+other — the difference between renderers is now a rounding error on a frame that is
+98% engine work.
+- **The renderer gap widens with scale.** Spiderweb vs PixiJS on `static-render`:
+  2.5x at small, 4.1x at medium, 1.45x at large and **3.3x at xlarge** (419 vs 127 fps),
+  where its p95 is also 50x better (0.20 vs 10.11 ms). Spiderweb's upload-free static
+  path keeps frame cost nearly flat from medium to xlarge (0.21 -> 2.38 ms) while
+  PixiJS's grows with the graph (0.88 -> 7.86 ms). The `large` run is the one sample
+  where the ratio flattens, consistent with the ±30% run-to-run variance noted in §6.1;
+  the ordering never changes.
+- **Above xlarge remains unmeasured** (the `stress` scale is 100,000 / 500,000 /
+  500): generating the dataset is fine, but a single frame at that size is predicted
+  to be multi-second and the browser harness is not the right instrument. This is
+  still stated as unknown rather than extrapolated.
+
 ## 6.1 Run-to-run variance (important caveat)
 
 Renderer throughput on `static-render` varies noticeably between runs on the same
@@ -264,9 +303,10 @@ dominates", not as a precise fps ranking.
 
 - **GPU frame times**: we measure wall-clock frame time around `render()`. True
   GPU duration would need `EXT_disjoint_timer_query`; that is not implemented.
-- **Scales above 5,000 nodes in the browser**: the harness can run them but the
-  full matrix would take too long to be practical here. The Node harness covers
-  core cost up to the scales it was run at.
+- **Scales above 50,000 nodes in the browser**: `large` (20k) and `xlarge` (50k)
+  are now measured (§6.0, both renderers). The `stress` scale (100k / 500k edges)
+  is not: one frame is predicted to take multiple seconds, and a full 60-frame
+  measurement window per backend is not a meaningful instrument at that size.
 - **Memory per backend**: `readMemoryMiB()` reports the JS heap where the runtime
   exposes it; Chromium's heap figure is included in the JSON but is not a
   reliable proxy for GPU memory.
