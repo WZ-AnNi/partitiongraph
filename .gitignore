@@ -13,4 +13,5 @@ benchmark/backends
 
 # wasm-pack output (rebuild with: node build.mjs)
 crate/compute-wasm/pkg
-packages/renderer-spiderweb/.browser-test
+# generated bundles for the real-browser test suites (rebuilt by the tests)
+packages/*/.browser-test

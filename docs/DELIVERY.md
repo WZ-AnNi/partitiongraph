@@ -5,8 +5,8 @@ that supports each claim. Anything not verified is marked **NOT VERIFIED** rathe
 than described as done.
 
 Last full verification (2026-12-06, this machine): **15/15 builds**, typecheck clean,
-**463 passed / 2 skipped**, real-browser benchmark matrix, playground smoke test —
-all green.
+**470 passed / 0 skipped (36 files)**, real-browser benchmark matrix, playground smoke
+test — all green.
 
 ---
 
@@ -82,7 +82,7 @@ all green.
 | Installable | **Met** | `npm install` (npm workspaces). |
 | Buildable | **Met** | `node scripts/build-all.mjs` — 15 build targets (packages, 4 renderers, compute, benchmark), all green. |
 | Runnable | **Met** | Playground verified in real Chrome: 60 FPS, 10 valid regions. |
-| Testable | **Met** | `npx vitest run` → 463 passed, 2 skipped (34 files). |
+| Testable | **Met** | `npx vitest run` → 470 passed, **0 skipped** (36 files). |
 | Complete documentation | **Met** | README + architecture + geometry + API + performance (1,026 lines). |
 | No critical placeholder implementations | **Met** | Enforced by test: no TODO/FIXME markers or placeholder bodies in shipped source. |
 
@@ -96,9 +96,11 @@ Stated plainly rather than glossed over:
    full matrix takes too long here. Core cost was measured up to the scales run.
 2. **GPU-side frame timing.** We measure wall-clock around `render()`; a true GPU
    duration needs `EXT_disjoint_timer_query`, which is not implemented.
-3. **2 skipped tests** are official-WebGL-only suites needing a Playwright browser
-   bundle that is not installed. The Pixi GPU suite *does* run (12 tests in real
-   WebGL), and Sigma/G6 were verified in Chrome through the independent harness.
+3. **0 skipped tests.** The previously-skipped Sigma WebGL suite was replaced by
+   `tests/integration/sigma-browser.test.ts`, which boots the real adapter in a real
+   Chrome WebGL 2 context (1,000 nodes / 2,000 edges drawn, 108k overlay pixels, a
+   real wheel gesture reported as `source: "user"`). The Pixi GPU suite and the
+   Spiderweb browser suite (WebGPU + WebGL2) run the same way.
 4. **The Pixi adapter is still Canvas/WebGL, not WebGPU.** The WebGPU renderer exists
    as the separate `@partitiongraph/spiderweb` adapter (primary WebGPU path with a
    WebGL2 fallback, benchmarked and tested in real Chrome); Pixi's WGSL draft was not

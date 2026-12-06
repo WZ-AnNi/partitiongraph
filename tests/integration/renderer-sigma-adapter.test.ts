@@ -10,7 +10,8 @@ import { SigmaAdapter, createAdapter } from "../../packages/renderer-sigma/src/i
  * Sigma.js renders through **WebGL 2**, which neither Node nor jsdom provides
  * (jsdom's canvas has no WebGL context). Rebundling the library for a headless
  * WebGL stub would test the stub, not the adapter, so the browser-rendering half
- * is reported as skipped with the concrete reason.
+ * lives in `sigma-browser.test.ts` (real Chrome + WebGL 2 via Playwright); what is
+ * covered here is everything that does not need a GPU.
  *
  * What *is* exercised here, for real:
  *   - the module loads in Node at all (sigma is imported lazily, only inside
@@ -248,16 +249,9 @@ describe("SigmaAdapter without a GPU (browser-only boot guarded)", () => {
   });
 });
 
-describe.skip("SigmaAdapter rendering (WebGL 2 required)", () => {
-  it("boots sigma, mirrors the snapshot and draws a frame", () => {
-    // Skipped: see WEBGL_REASON.
-    expect(WEBGL_REASON).toContain("WebGL 2");
-  });
-
-  it("reports drag intent in world coordinates", () => {
-    expect(WEBGL_REASON).toContain("WebGL 2");
-  });
-});
-
-// Surface the skip reason in CI output rather than hiding it.
-console.info("[renderer-sigma] browser rendering suite skipped: " + WEBGL_REASON);
+// The real-WebGL rendering half now lives in `sigma-browser.test.ts`, which boots
+// sigma against a real WebGL 2 context in Chrome through Playwright instead of
+// asserting that a browser would be needed. This file keeps the headless half.
+//
+// Kept as documentation of why the split exists:
+export const WEBGL_SPLIT_REASON = WEBGL_REASON;

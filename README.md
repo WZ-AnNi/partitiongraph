@@ -104,10 +104,10 @@ npm run test:integration
 npm run test:regression
 ```
 
-Test counts as of the last full run: **320 tests across 18 files, all passing
-(2 skipped: official-WebGL-only suites that need a browser bundle not installed here;
-the equivalent behaviour is verified through the real-browser harness and the Pixi
-GPU suite that does run).**
+Test counts as of the last full run: **470 tests across 36 files, all passing, zero
+skipped.** GPU paths are not skipped: Spiderweb runs both WebGPU and WebGL2 in real
+Chrome, and Sigma's WebGL suite boots the real adapter in real Chrome too (Playwright
+is a dev dependency, and the preview/verify scripts and browser tests use it).
 
 Key suites:
 
