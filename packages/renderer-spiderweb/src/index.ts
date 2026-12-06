@@ -1,0 +1,375 @@
+import type { GraphSnapshot, Viewport } from "@partitiongraph/core";
+import {
+  BaseRendererAdapter,
+  DEFAULT_THEME,
+  type RenderFrame,
+  type RendererAdapter,
+  type RendererCapabilities,
+  type RendererMountOptions,
+  type RendererStats,
+  type RendererTheme,
+  now,
+} from "@partitiongraph/renderer";
+import { clipTransformFor, panByScreenDelta, screenToWorldX, screenToWorldY, zoomAtScreenPoint } from "./camera.js";
+import { parseColor } from "./colors.js";
+import { NodeHitGrid } from "./hitGrid.js";
+import { SceneBuilder } from "./scene.js";
+import { WebGl2Backend } from "./webgl2.js";
+import { WebGpuBackend, type SceneLike } from "./webgpu.js";
+
+/**
+ * spiderweb — a GPU renderer built only for PartitionGraph.
+ *
+ * It is not a general graph renderer and deliberately does not try to be: no layout,
+ * no plugins, no sprite/text system, no per-element scene graph. It knows the four
+ * primitive kinds PartitionGraph actually emits (nodes, edges, region fills, region
+ * outlines) and draws each as one batch. WebGPU is the primary path; WebGL2 is the
+ * transparent fallback when WebGPU is unavailable or disabled.
+ */
+
+type AnyBackend = WebGpuBackend | WebGl2Backend;
+
+export interface SpiderwebOptions {
+  /** Force the WebGL2 path (used by tests and for A/B comparisons). */
+  readonly forceWebgl2?: boolean;
+  /** Prefer WebGPU even if a WebGL2 context would be cheaper to create. Default true. */
+  readonly preferWebgpu?: boolean;
+}
+
+const MIN_ZOOM = 0.02;
+const MAX_ZOOM = 16;
+
+export class SpiderwebAdapter extends BaseRendererAdapter {
+  override readonly capabilities: RendererCapabilities = {
+    name: "spiderweb",
+    nativeRegions: true,
+    batchedNodes: true,
+    gpu: true,
+    // Hit testing lives in the adapter (a uniform grid over node positions), not in
+    // the backend, so we advertise that honestly.
+    nativeHitTesting: false,
+    labels: false,
+  };
+
+  private readonly options: SpiderwebOptions;
+  private canvas: HTMLCanvasElement | null = null;
+  private backend: AnyBackend | null = null;
+  private builder = new SceneBuilder();
+  private hitGrid = new NodeHitGrid();
+  private lastScene: SceneLike | null = null;
+  private hitDirty = true;
+  /** Cheap change detection so a static scene costs nothing per frame. */
+  private lastVersion = -1;
+  private lastRegionKey = "";
+  private lastViewportKey = "";
+  private lastThemeKey = "";
+  private lastShowHard = false;
+  private edgeHalfWidthPx = 0.75;
+  private strokeHalfWidthPx = 0.9;
+  private draggingId: number | null = null;
+  private panning = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private downX = 0;
+  private downY = 0;
+  private movedWhileDown = false;
+  private readonly bound: Array<readonly [string, EventListener]> = [];
+
+  constructor(options: SpiderwebOptions = {}) {
+    super();
+    this.options = options;
+  }
+
+  /** Which backend actually serves frames ("webgpu" | "webgl2"). */
+  get backendKind(): "webgpu" | "webgl2" | null {
+    return this.backend ? this.backend.kind : null;
+  }
+
+  override async initialize(options: RendererMountOptions): Promise<void> {
+    super.initialize(options);
+    const width = options.width ?? options.container.clientWidth ?? 800;
+    const height = options.height ?? options.container.clientHeight ?? 600;
+    const dpr = options.dpr ?? (typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+
+    const canvas = document.createElement("canvas");
+    canvas.style.display = "block";
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+    canvas.style.touchAction = "none";
+    options.container.appendChild(canvas);
+    this.canvas = canvas;
+
+    const preferGpu = this.options.forceWebgl2 !== true && this.options.preferWebgpu !== false;
+    if (preferGpu) {
+      try {
+        this.backend = await WebGpuBackend.create(canvas, width, height, dpr);
+      } catch (err) {
+        // Honest, visible downgrade: report the reason once instead of silently
+        // pretending the GPU path is active.
+        if (typeof console !== "undefined") {
+          console.warn("[spiderweb] WebGPU unavailable, falling back to WebGL2:", err instanceof Error ? err.message : String(err));
+        }
+        this.backend = null;
+      }
+    }
+    if (!this.backend) {
+      this.backend = WebGl2Backend.create(canvas, width, height, dpr);
+    }
+    this.resize(width, height, dpr);
+    this.attachListeners(canvas);
+  }
+
+  /** Exposed for tests: which backend was selected, and why not WebGPU. */
+  get backendName(): string {
+    return this.backend ? this.backend.kind : "none";
+  }
+
+  override setGraph(graph: GraphSnapshot): void {
+    this.builder.reset();
+    this.lastVersion = -1;
+    this.lastRegionKey = "";
+    // Node ids live here (the GPU scene stores positions only, for bandwidth).
+    const ids = new Int32Array(graph.nodes.length);
+    for (let i = 0; i < graph.nodes.length; i++) ids[i] = graph.nodes[i].id;
+    this.nodeIds = ids;
+    this.hitDirty = true;
+    this.renderNow();
+  }
+
+  override applyFrame(frame: RenderFrame): void {
+    if (this.destroyed || !this.backend) return;
+    const startedAt = now();
+    this.viewport = frame.viewport;
+
+    // Static-scene fast path. A graph that did not change and a camera that did not
+    // move means the canvas already shows the right thing; re-uploading the same
+    // buffers would be pure waste (this is the difference between ~2800 and ~550 fps
+    // in the benchmark's static-render scenario).
+    let regionKey = "";
+    for (const r of frame.regions) regionKey += r.regionId + ":" + r.version + ",";
+    const themeKey = this.themeSignature();
+    const viewportKey = frame.viewport.x + "|" + frame.viewport.y + "|" + frame.viewport.zoom + "|" + frame.viewport.width + "|" + frame.viewport.height;
+    if (
+      !frame.dirty.fullRedraw &&
+      frame.version === this.lastVersion &&
+      regionKey === this.lastRegionKey &&
+      viewportKey === this.lastViewportKey &&
+      themeKey === this.lastThemeKey &&
+      this.effectiveTheme().showHardBoundary === this.lastShowHard
+    ) {
+      this.recordFrame(startedAt, 0, this.stats.drawnNodes, this.stats.drawnEdges, this.stats.drawCalls);
+      return;
+    }
+    this.lastVersion = frame.version;
+    this.lastRegionKey = regionKey;
+    this.lastViewportKey = viewportKey;
+    this.lastThemeKey = themeKey;
+    this.lastShowHard = this.effectiveTheme().showHardBoundary;
+
+    const theme = this.effectiveTheme();
+    const clip = clipTransformFor(frame.viewport);
+    const scene = this.builder.build(
+      frame,
+      theme,
+      theme.showHardBoundary,
+      frame.viewport.zoom,
+      this.edgeHalfWidthPx,
+      this.strokeHalfWidthPx
+    );
+    this.lastScene = scene;
+    this.hitDirty = true;
+    const bg = parseColor(theme.background);
+    this.backend.draw(scene, [bg.r, bg.g, bg.b, 1], {
+      clip: [clip.sx, clip.sy, clip.tx, clip.ty],
+      size: [frame.viewport.width, frame.viewport.height],
+      zoom: frame.viewport.zoom,
+    });
+    this.recordFrame(startedAt, 0, scene.nodeCount, scene.edgeCount, this.backend.lastDrawCalls);
+  }
+
+  override setViewport(viewport: Viewport): void {
+    if (this.destroyed) return;
+    this.lastViewportKey = "";
+    this.viewport = viewport;
+    this.drawCurrent();
+    this.handlers.onViewportChange?.(this.viewport, "api");
+  }
+
+  override resize(width: number, height: number, dpr?: number): void {
+    const nextDpr = dpr ?? this.viewport.dpr ?? 1;
+    this.viewport = { ...this.viewport, width, height, dpr: nextDpr };
+    this.backend?.resize(width, height, nextDpr);
+    this.drawCurrent();
+  }
+
+  override setTheme(theme: RendererTheme): void {
+    this.theme = theme;
+    this.lastThemeKey = "";
+    this.drawCurrent();
+  }
+
+  override getTheme(): RendererTheme {
+    return this.theme;
+  }
+
+  override hitTest(worldX: number, worldY: number): number | null {
+    if (this.hitDirty && this.lastScene) {
+      const sc = this.lastScene;
+      const count = sc.nodeCount;
+      const xs = new Float64Array(count);
+      const ys = new Float64Array(count);
+      const radii = new Float64Array(count);
+      for (let i = 0; i < count; i++) {
+        xs[i] = sc.nodeXyr[i * 3];
+        ys[i] = sc.nodeXyr[i * 3 + 1];
+        radii[i] = sc.nodeXyr[i * 3 + 2];
+      }
+      const ids = this.nodeIds.length === count ? this.nodeIds : new Int32Array(count);
+      this.hitGrid.rebuild(xs, ys, radii, ids, count);
+      this.hitDirty = false;
+    }
+    return this.hitGrid.hit(worldX, worldY);
+  }
+
+  /** Node ids are held outside the scene arrays (the scene stores positions only). */
+  private nodeIds: Int32Array = new Int32Array(0);
+
+  override renderNow(): void {
+    this.drawCurrent();
+  }
+
+  override getStats(): RendererStats {
+    return this.stats;
+  }
+
+  override destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.detachListeners();
+    this.backend?.destroy();
+    this.backend = null;
+    if (this.canvas && this.canvas.parentElement) this.canvas.parentElement.removeChild(this.canvas);
+    this.canvas = null;
+    this.lastScene = null;
+  }
+
+  // ------------------------------------------------------------------
+  // internals
+  // ------------------------------------------------------------------
+
+  private effectiveTheme(): RendererTheme {
+    return this.theme ?? DEFAULT_THEME;
+  }
+
+  /** Small, stable signature of the parts of the theme that affect geometry. */
+  private themeSignature(): string {
+    const t = this.effectiveTheme();
+    return [
+      t.nodeColor, t.nodeColorFixed, t.nodeColorSelected, t.edgeColor, t.edgeOpacity,
+      t.regionFill.join("/"), t.regionStroke.join("/"), t.regionFillOpacity,
+      t.hardBoundaryColor, t.background, t.showHardBoundary ? "1" : "0",
+    ].join(";");
+  }
+
+  private drawCurrent(): void {
+    if (!this.backend || !this.lastScene || this.destroyed) return;
+    const theme = this.effectiveTheme();
+    const clip = clipTransformFor(this.viewport);
+    const bg = parseColor(theme.background);
+    this.backend.draw(this.lastScene, [bg.r, bg.g, bg.b, 1], {
+      clip: [clip.sx, clip.sy, clip.tx, clip.ty],
+      size: [this.viewport.width, this.viewport.height],
+      zoom: this.viewport.zoom,
+    });
+  }
+
+  private attachListeners(canvas: HTMLCanvasElement): void {
+    const add = (type: string, handler: EventListener): void => {
+      canvas.addEventListener(type, handler, type === "wheel" ? { passive: false } : undefined);
+      this.bound.push([type, handler]);
+    };
+    add("wheel", this.onWheel as EventListener);
+    add("pointerdown", this.onPointerDown as EventListener);
+    add("pointermove", this.onPointerMove as EventListener);
+    add("pointerup", this.onPointerUp as EventListener);
+    add("pointerleave", this.onPointerUp as EventListener);
+  }
+
+  private detachListeners(): void {
+    if (!this.canvas) return;
+    for (const [type, handler] of this.bound) this.canvas.removeEventListener(type, handler);
+    this.bound.length = 0;
+  }
+
+  private localXY(ev: PointerEvent | WheelEvent): { x: number; y: number } {
+    const rect = this.canvas!.getBoundingClientRect();
+    return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+  }
+
+  private onWheel = (ev: WheelEvent): void => {
+    if (this.destroyed) return;
+    ev.preventDefault();
+    const { x, y } = this.localXY(ev);
+    const factor = Math.exp(-ev.deltaY * 0.0015);
+    this.viewport = zoomAtScreenPoint(this.viewport, x, y, this.viewport.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+    this.drawCurrent();
+    this.handlers.onViewportChange?.(this.viewport, "user");
+  };
+
+  private onPointerDown = (ev: PointerEvent): void => {
+    if (this.destroyed) return;
+    const { x, y } = this.localXY(ev);
+    this.lastPointerX = x;
+    this.lastPointerY = y;
+    this.downX = x;
+    this.downY = y;
+    this.movedWhileDown = false;
+    const wx = screenToWorldX(this.viewport, x);
+    const wy = screenToWorldY(this.viewport, y);
+    const hit = this.hitTest(wx, wy);
+    if (hit !== null) {
+      this.draggingId = hit;
+      this.canvas?.setPointerCapture?.(ev.pointerId);
+      this.handlers.onDragStart?.(hit, wx, wy);
+    } else {
+      this.panning = true;
+      this.canvas?.setPointerCapture?.(ev.pointerId);
+    }
+  };
+
+  private onPointerMove = (ev: PointerEvent): void => {
+    if (this.destroyed) return;
+    const { x, y } = this.localXY(ev);
+    if (Math.abs(x - this.downX) + Math.abs(y - this.downY) > 3) this.movedWhileDown = true;
+    if (this.draggingId !== null) {
+      this.handlers.onDragMove?.(this.draggingId, screenToWorldX(this.viewport, x), screenToWorldY(this.viewport, y));
+    } else if (this.panning) {
+      this.viewport = panByScreenDelta(this.viewport, x - this.lastPointerX, y - this.lastPointerY);
+      this.drawCurrent();
+      this.handlers.onViewportChange?.(this.viewport, "user");
+    }
+    this.lastPointerX = x;
+    this.lastPointerY = y;
+  };
+
+  private onPointerUp = (ev: PointerEvent): void => {
+    if (this.destroyed) return;
+    const { x, y } = this.localXY(ev);
+    if (this.draggingId !== null) {
+      this.handlers.onDragEnd?.(this.draggingId, screenToWorldX(this.viewport, x), screenToWorldY(this.viewport, y));
+      this.draggingId = null;
+    } else if (this.panning) {
+      this.panning = false;
+      if (!this.movedWhileDown) {
+        this.handlers.onNodeClick?.(null, screenToWorldX(this.viewport, x), screenToWorldY(this.viewport, y));
+      }
+    }
+    this.canvas?.releasePointerCapture?.(ev.pointerId);
+  };
+}
+
+export async function createAdapter(options: SpiderwebOptions = {}): Promise<RendererAdapter> {
+  return new SpiderwebAdapter(options);
+}
+
+export default createAdapter;

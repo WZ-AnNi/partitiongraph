@@ -1,0 +1,807 @@
+import {
+  Graph,
+  NodeFlag,
+  identityViewport,
+  type ClusterId,
+  type GraphSnapshot,
+  type IsolationMode,
+  type RegionGeometry,
+  type ValidationResult,
+  type Viewport,
+  type Viewport as Vp,
+} from "@partitiongraph/core";
+import {
+  DEFAULT_CLUSTER_PARAMS,
+  DEFAULT_FORCE_PARAMS,
+  stepClusterLayout,
+  stepNodeForces,
+  applyCollisionsSpatial,
+  type ClusterLayoutParams,
+  type ClusterMotion,
+  type ForceParams,
+  type StepStats,
+} from "@partitiongraph/layout";
+import { SpatialHash, ScratchSet } from "@partitiongraph/spatial";
+import { pointInRing } from "@partitiongraph/geometry";
+import type { ComputeBackend, ForceSimulationInput, ForceSimulationOutput } from "@partitiongraph/compute";
+import {
+  DEFAULT_PIPELINE_OPTIONS,
+  runRegionPipeline,
+  type PipelineOptions,
+  type PipelineResult,
+  type PipelineTimings,
+} from "./pipeline.js";
+
+/**
+ * The engine facade.
+ *
+ * Owns the single authoritative {@link Graph}, drives the ordered pipeline
+ *
+ * ```text
+ * node forces -> cluster forces -> region pipeline (envelope/contour)
+ *            -> constraint solve -> independent validation -> published state
+ * ```
+ *
+ * and hands renderers a {@link GraphSnapshot} plus validated
+ * {@link RegionGeometry}. A renderer never computes any of this.
+ *
+ * ## Frame contract
+ *
+ * `tick()` returns a {@link EngineFrame}. If validation fails the frame is
+ * published with `valid: false` and the violations attached — the required
+ * behaviour is "explicit failure", not "silently skip".
+ *
+ * ## Incrementality
+ *
+ * Node forces always run (positions change every frame). The region pipeline is
+ * version-gated: clusters whose `version` did not change reuse their previous
+ * geometry. `tick({ layout: false })` skips forces entirely for static scenes.
+ */
+
+export interface EngineOptions {
+  readonly isolationMode?: IsolationMode;
+  readonly minimumSpacing?: number;
+  readonly forceParams?: Partial<ForceParams>;
+  readonly clusterParams?: Partial<ClusterLayoutParams>;
+  readonly pipeline?: Partial<PipelineOptions>;
+  /** Rebuild the neighbour index every N ticks (default 1). */
+  readonly indexRebuildInterval?: number;
+}
+
+export interface EngineFrame {
+  readonly frame: number;
+  readonly snapshot: GraphSnapshot;
+  readonly regions: readonly RegionGeometry[];
+  readonly viewport: Viewport;
+  readonly validation: ValidationResult;
+  readonly valid: boolean;
+  readonly timings: PipelineTimings;
+  readonly solverStatus: string;
+  readonly stats: EngineStats;
+}
+
+export interface EngineStats {
+  readonly nodeForceMs: number;
+  readonly clusterLayoutMs: number;
+  readonly pipelineMs: number;
+  readonly totalMs: number;
+  readonly nodeForce: StepStats | null;
+  readonly clusterMotions: number;
+  readonly regionCount: number;
+  readonly validRegionCount: number;
+}
+
+export interface TickOptions {
+  /** Run node/cluster forces. Default true. */
+  readonly layout?: boolean;
+  /** Recompute region geometry. Default true. */
+  readonly regions?: boolean;
+  /** Advance the camera. */
+  readonly viewport?: Viewport;
+  /** Only recompute these clusters' regions. */
+  readonly activeClusters?: readonly ClusterId[];
+  /**
+   * Internal: skip the in-process node-force step because a compute backend already
+   * produced the velocities. Used by {@link tickAsync}; not for external callers.
+   */
+  readonly skipNodeForces?: boolean;
+  /** Internal: report this as the node-force time when the forces ran elsewhere. */
+  readonly forceMsOverride?: number;
+}
+
+export class PartitionGraphEngine {
+  readonly graph: Graph;
+  private options: EngineOptions;
+  private forceParams: ForceParams;
+  private clusterParams: ClusterLayoutParams;
+  private pipelineOptions: PipelineOptions;
+
+  private neighbourIndex: SpatialHash;
+  private scratch = new ScratchSet();
+  private clusterMotions: readonly ClusterMotion[] | null = null;
+  private lastPipeline: PipelineResult | null = null;
+  private _viewport: Viewport = identityViewport(800, 600);
+  private frameCounter = 0;
+  private cachedSnapshot: GraphSnapshot | null = null;
+  private snapshotVersion = -1;
+  private indexRebuildInterval: number;
+  private ticksSinceIndexRebuild = 0;
+  /** Optional accelerated backend for the per-frame node-force step. */
+  private computeBackend: ComputeBackend | null = null;
+  private computeFallbacks = 0;
+  private lastForceBackend = "typescript";
+  private clusterFollow = false;
+  private collisionsResolvedLastStep = 0;
+
+  constructor(graph: Graph, options: EngineOptions = {}) {
+    this.graph = graph;
+    this.options = options;
+    this.forceParams = { ...DEFAULT_FORCE_PARAMS, ...(options.forceParams ?? {}) };
+    this.clusterParams = {
+      ...DEFAULT_CLUSTER_PARAMS,
+      spacing: Math.max(
+        DEFAULT_CLUSTER_PARAMS.spacing,
+        options.minimumSpacing ?? options.pipeline?.minimumSpacing ?? DEFAULT_PIPELINE_OPTIONS.minimumSpacing
+      ),
+      ...(options.clusterParams ?? {}),
+    };
+    this.pipelineOptions = {
+      ...DEFAULT_PIPELINE_OPTIONS,
+      ...(options.pipeline ?? {}),
+      isolationMode: options.isolationMode ?? options.pipeline?.isolationMode ?? DEFAULT_PIPELINE_OPTIONS.isolationMode,
+      minimumSpacing: options.minimumSpacing ?? options.pipeline?.minimumSpacing ?? DEFAULT_PIPELINE_OPTIONS.minimumSpacing,
+    };
+    this.indexRebuildInterval = Math.max(1, options.indexRebuildInterval ?? 1);
+    // Cell size must track the repulsion *query radius*, not the edge length.
+    // A tiny cell with a large query radius makes each lookup touch hundreds of
+    // empty buckets, which dominated the force step.
+    this.neighbourIndex = new SpatialHash({ cellSize: this.forceParams.edgeLength * 2.2 });
+    this.rebuildNeighbourIndex(true);
+  }
+
+  // ------------------------------------------------------------------
+  // Configuration
+  // ------------------------------------------------------------------
+
+  get isolationMode(): IsolationMode {
+    return this.pipelineOptions.isolationMode;
+  }
+
+  get minimumSpacing(): number {
+    return this.pipelineOptions.minimumSpacing;
+  }
+
+  setIsolationMode(mode: IsolationMode): void {
+    if (this.pipelineOptions.isolationMode === mode) return;
+    this.pipelineOptions = { ...this.pipelineOptions, isolationMode: mode };
+    // Geometry cache is mode-specific; force a full recompute.
+    this.lastPipeline = null;
+  }
+
+  setMinimumSpacing(spacing: number): void {
+    const next = Math.max(0, spacing);
+    if (this.pipelineOptions.minimumSpacing === next) return;
+    this.pipelineOptions = { ...this.pipelineOptions, minimumSpacing: next };
+    // Cluster centres must be at least the isolation spacing apart, otherwise no
+    // partition can both contain each cluster's nodes AND keep the regions apart.
+    this.clusterParams = { ...this.clusterParams, spacing: Math.max(DEFAULT_CLUSTER_PARAMS.spacing, next) };
+    this.lastPipeline = null;
+  }
+
+  setForceParams(params: Partial<ForceParams>): void {
+    this.forceParams = { ...this.forceParams, ...params };
+  }
+
+  /** Carry each cluster's member cloud with its separated centre (bounded by the
+   *  cluster separation projection). Opt-in so it cannot silently change physics. */
+  setClusterFollow(on: boolean): void {
+    this.clusterFollow = on;
+  }
+
+  setClusterParams(params: Partial<ClusterLayoutParams>): void {
+    this.clusterParams = { ...this.clusterParams, ...params };
+  }
+
+  setPipelineOptions(params: Partial<PipelineOptions>): void {
+    const spacingChanged = params.minimumSpacing !== undefined && params.minimumSpacing !== this.pipelineOptions.minimumSpacing;
+    const modeChanged = params.isolationMode !== undefined && params.isolationMode !== this.pipelineOptions.isolationMode;
+    this.pipelineOptions = { ...this.pipelineOptions, ...params };
+    if (params.minimumSpacing !== undefined) {
+      this.clusterParams = {
+        ...this.clusterParams,
+        spacing: Math.max(DEFAULT_CLUSTER_PARAMS.spacing, this.pipelineOptions.minimumSpacing),
+      };
+    }
+    if (spacingChanged || modeChanged) this.lastPipeline = null;
+  }
+
+  get pipeline(): PipelineOptions {
+    return this.pipelineOptions;
+  }
+
+  get forceParameters(): ForceParams {
+    return this.forceParams;
+  }
+
+  get clusterParameters(): ClusterLayoutParams {
+    return this.clusterParams;
+  }
+
+  // ------------------------------------------------------------------
+  // Interaction entry points (renderers report here; core stays authoritative)
+  // ------------------------------------------------------------------
+
+  /** Drag a node to a world position. Marks it dragging so physics ignores it. */
+  dragNode(nodeId: number, x: number, y: number): void {
+    if (!this.graph.hasNode(nodeId)) return;
+    this.graph.setNodePosition(nodeId, x, y);
+    this.graph.setNodeVelocity(nodeId, 0, 0);
+  }
+
+  /** Begin a drag: pin the node for the duration. */
+  beginDrag(nodeId: number): void {
+    if (!this.graph.hasNode(nodeId)) return;
+    const flags = this.graph.getNodeFlags(nodeId);
+    this.graph.setNodeFlags(nodeId, flags | 4 /* Dragging */);
+  }
+
+  /** End a drag: restore normal physics, keeping the dropped position. */
+  endDrag(nodeId: number): void {
+    if (!this.graph.hasNode(nodeId)) return;
+    const flags = this.graph.getNodeFlags(nodeId);
+    this.graph.setNodeFlags(nodeId, flags & ~4);
+  }
+
+  // ------------------------------------------------------------------
+  // Frame
+  // ------------------------------------------------------------------
+
+  // ------------------------------------------------------------------
+  // Compute backend (per-frame node forces)
+  // ------------------------------------------------------------------
+
+  /**
+   * Attach (or clear) an accelerated backend for the per-frame node-force step.
+   *
+   * Only `force-simulation` is offloaded: it is the one kernel that runs every
+   * frame and produces the node positions everything else is derived from. Region
+   * geometry and validation stay in-process by design (isolation must not depend on
+   * a GPU reduction order).
+   */
+  setComputeBackend(backend: ComputeBackend | null): void {
+    this.computeBackend = backend;
+  }
+
+  /** Which backend produced the most recent node-force step ("typescript" = inline). */
+  get forceBackend(): string {
+    return this.lastForceBackend;
+  }
+
+  /** Offload counters for the UI: how many force steps fell back to the inline path. */
+  computeStats(): { readonly forceBackend: string; readonly fallbacks: number } {
+    return { forceBackend: this.lastForceBackend, fallbacks: this.computeFallbacks };
+  }
+
+  /**
+   * Like {@link tick}, but runs the node-force step on the attached compute backend
+   * when one is set and supports `force-simulation`.
+   *
+   * This is async because every accelerated dispatch is (GPU round trip / worker).
+   * On any failure it falls back to the fully inline {@link tick}, so a broken
+   * backend degrades speed, never correctness. Positions are Float64 in the engine
+   * and Float32 in the compute contract, so the exchange quantises to f32 — visually
+   * identical, but the compute path is deliberately NOT bit-identical to the inline
+   * one; that is stated rather than hidden.
+   */
+  async tickAsync(options: TickOptions = {}): Promise<EngineFrame> {
+    const runLayout = options.layout ?? true;
+    const backend = this.computeBackend;
+    if (!backend || !runLayout || !backend.capabilities.kernels.includes("force-simulation")) {
+      this.lastForceBackend = "typescript";
+      return this.tick(options);
+    }
+    const t0 = now();
+    const input = this.buildForceInput();
+    let result: ForceSimulationOutput | null = null;
+    if (input) {
+      try {
+        const res = await backend.forceSimulation(input);
+        if (res.ok) result = res.value;
+      } catch {
+        result = null;
+      }
+    }
+    if (!result) {
+      this.computeFallbacks++;
+      this.lastForceBackend = "typescript (fallback)";
+      return this.tick(options);
+    }
+    this.applyForceResult(result);
+    // The inline step resolves node collisions after integration; do the same here so
+    // the compute path and the inline path differ only in where the forces came from.
+    if (this.forceParams.collisions) {
+      this.collisionsResolvedLastStep = applyCollisionsSpatial(this.graph, this.forceParams.collisionPadding);
+    }
+    this.lastForceBackend = backend.capabilities.kind;
+    const forceMs = now() - t0;
+    return this.tick({ ...options, skipNodeForces: true, forceMsOverride: forceMs });
+  }
+
+  /** Pack the live graph into the compute force contract (Float32, indices not ids). */
+  private buildForceInput(): ForceSimulationInput | null {
+    const n = this.graph.nodeCount;
+    if (n === 0) return null;
+    const xs = this.graph.xArray();
+    const ys = this.graph.yArray();
+    const vxa = this.graph.vxArray();
+    const vya = this.graph.vyArray();
+    const rad = this.graph.radiusArray();
+    const massArr = this.graph.massArray();
+    const clusterArr = this.graph.clusterArray();
+    const flagsArr = this.graph.flagsArray();
+    const ids = this.graph.nodeIdArray();
+
+    const x = new Float32Array(n);
+    const y = new Float32Array(n);
+    const vx = new Float32Array(n);
+    const vy = new Float32Array(n);
+    const radius = new Float32Array(n);
+    const mass = new Float32Array(n);
+    const fixed = new Uint8Array(n);
+    const cluster = new Int32Array(n);
+    let maxId = 0;
+    for (let i = 0; i < n; i++) {
+      x[i] = xs[i];
+      y[i] = ys[i];
+      vx[i] = vxa[i];
+      vy[i] = vya[i];
+      radius[i] = rad[i];
+      mass[i] = massArr[i];
+      cluster[i] = clusterArr[i];
+      fixed[i] = (flagsArr[i] & NodeFlag.Fixed) !== 0 ? 1 : 0;
+      if (ids[i] > maxId) maxId = ids[i];
+    }
+    const slotById = new Int32Array(maxId + 1).fill(-1);
+    for (let i = 0; i < n; i++) slotById[ids[i]] = i;
+
+    const src = this.graph.edgeSourceArray();
+    const tgt = this.graph.edgeTargetArray();
+    const w = this.graph.edgeWeightArray();
+    const ep: number[] = [];
+    const ew: number[] = [];
+    for (let e = 0; e < src.length; e++) {
+      const si = slotById[src[e]];
+      const ti = slotById[tgt[e]];
+      if (si < 0 || ti < 0) continue;
+      ep.push(si, ti);
+      ew.push(w[e]);
+    }
+    const p = this.forceParams;
+    return {
+      count: n,
+      x, y, vx, vy, radius, mass, fixed, cluster,
+      edgeEndpoints: Int32Array.from(ep),
+      edgeWeight: Float32Array.from(ew),
+      params: {
+        edgeStrength: p.edgeStrength,
+        edgeLength: p.edgeLength,
+        repulsionStrength: p.repulsionStrength,
+        repulsionMinDistance: p.repulsionMinDistance,
+        clusterStrength: p.clusterStrength,
+        centeringStrength: p.centeringStrength,
+        damping: p.damping,
+        maxVelocity: p.maxVelocity,
+        timeStep: p.timeStep,
+        repulseRadius: p.edgeLength * 2.2,
+      },
+    };
+  }
+
+  /** Write computed positions/velocities back into the graph, marking moved nodes. */
+  private applyForceResult(v: ForceSimulationOutput): void {
+    const n = this.graph.nodeCount;
+    const xs = this.graph.xArray();
+    const ys = this.graph.yArray();
+    const vxa = this.graph.vxArray();
+    const vya = this.graph.vyArray();
+    const ids = this.graph.nodeIdArray();
+    for (let i = 0; i < n; i++) {
+      const nx = v.x[i];
+      const ny = v.y[i];
+      if (nx !== xs[i] || ny !== ys[i]) {
+        xs[i] = nx;
+        ys[i] = ny;
+        this.graph.touchNode(ids[i]);
+      }
+      vxa[i] = v.vx[i];
+      vya[i] = v.vy[i];
+    }
+  }
+
+  /**
+   * Advance one frame.
+   *
+   * Order is deliberate and must not be rearranged: forces produce candidate
+   * positions, then geometry is derived from those positions, then the validator
+   * has the final say.
+   */
+  tick(options: TickOptions = {}): EngineFrame {
+    const tStart = now();
+    const runLayout = options.layout ?? true;
+    const runRegions = options.regions ?? true;
+
+    // --- Node forces. ---
+    let nodeForce: StepStats | null = null;
+    const tForces = now();
+    if (runLayout && !options.skipNodeForces) {
+      if (this.ticksSinceIndexRebuild >= this.indexRebuildInterval) {
+        this.rebuildNeighbourIndex(true);
+        this.ticksSinceIndexRebuild = 0;
+      }
+      nodeForce = stepNodeForces(this.graph, this.neighbourCtx, this.forceParams);
+      this.ticksSinceIndexRebuild++;
+      // The inline path ran, so this frame's forces are TypeScript's, even if a
+      // previous frame used an accelerated backend.
+      this.lastForceBackend = "typescript";
+    }
+    const nodeForceMs = options.forceMsOverride ?? (now() - tForces);
+
+    // --- Cluster layout. ---
+    const tCluster = now();
+    let clusterMotions = 0;
+    if (runLayout && this.graph.clusterCount > 0) {
+      this.graph.refreshClusterGeometry();
+      const snap = this.getSnapshot();
+      const res = stepClusterLayout(snap.clusters, snap.nodes, this.clusterMotions, this.clusterParams);
+      this.clusterMotions = res.motions;
+      clusterMotions = res.motions.length;
+      // Apply cluster centre changes as a gentle pull on members: translation of
+      // the cluster is expressed by moving its target, which the node force step
+      // already pulls toward. This keeps node positions and region geometry
+      // consistent without teleporting nodes.
+      for (const motion of res.motions) {
+        const cluster = this.graph.getCluster(motion.clusterId);
+        const dx = motion.x - cluster.centroidX;
+        const dy = motion.y - cluster.centroidY;
+        if (Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5) continue;
+        this.graph.setClusterTarget(motion.clusterId, motion.x, motion.y);
+        if (!this.clusterFollow) continue;
+        const follow = 0.85;
+        for (const id of cluster.members) {
+          if (this.graph.isNodeFixed(id)) continue;
+          const slot = this.graph.nodeSlotIndex(id);
+          if (slot < 0) continue;
+          this.graph.setNodePosition(id, this.graph.xArray()[slot] + dx * follow, this.graph.yArray()[slot] + dy * follow);
+        }
+      }    }
+    // Direct, bounded cluster separation on NODE positions. The cluster-level force
+    // only moves a "desired centre" that nodes never followed, so clouds overlapped
+    // into a blob. This projects whole clouds apart until the minimum spacing holds.
+    if (runLayout) this.separateClusters();
+    const clusterLayoutMs = now() - tCluster;
+
+    // --- Region pipeline + validation. ---
+    const tPipeline = now();
+    let pipeline = this.lastPipeline;
+    if (runRegions) {
+      // Members must physically sit inside their own region in BOTH modes: a region
+      // that does not enclose its nodes is wrong regardless of isolation style.
+      // strict-geometry additionally needs this before contour extraction (overlapping
+      // clouds produce interlocking contours). One pull per frame converges over
+      // successive frames; after a reset/rebuild we run several passes so the very
+      // first published frame is already settled.
+      {
+        const passes = this.lastPipeline ? 1 : 8;
+        for (let pass = 0; pass < passes; pass++) {
+          const probe = this.lastPipeline ?? runRegionPipeline(this.getSnapshot(), this.pipelineOptions, null);
+          this.lastPipeline = probe;
+          this.applyCellContainment();
+        }
+      }
+      const snapshot = this.getSnapshot();
+      const clusterVersionsChanged = this.clusterVersionsChanged();
+      if (!pipeline || clusterVersionsChanged || options.activeClusters) {
+        pipeline = runRegionPipeline(
+          snapshot,
+          { ...this.pipelineOptions, activeClusters: options.activeClusters },
+          this.lastPipeline
+        );
+        this.lastPipeline = pipeline;
+      }
+    }
+    const pipelineMs = now() - tPipeline;
+
+    if (options.viewport) this._viewport = options.viewport;
+    this.frameCounter++;
+
+    const snapshot = this.getSnapshot();
+    const validation = pipeline?.validation ?? emptyValidation();
+    const regions = pipeline?.regions ?? [];
+    const totalMs = now() - tStart;
+
+    return {
+      frame: this.frameCounter,
+      snapshot,
+      regions,
+      viewport: this._viewport,
+      validation,
+      valid: pipeline?.valid ?? false,
+      timings: pipeline?.timings ?? emptyTimings(),
+      solverStatus: pipeline?.solverStatus ?? "converged",
+      stats: {
+        nodeForceMs,
+        clusterLayoutMs,
+        pipelineMs,
+        totalMs,
+        nodeForce,
+        clusterMotions,
+        regionCount: regions.length,
+        validRegionCount: pipeline?.validRegionCount ?? 0,
+      },
+    };
+  }
+
+  /** Run the region pipeline without advancing the simulation (e.g. after resize). */
+  rebuildRegions(activeClusters?: readonly ClusterId[]): PipelineResult {
+    const snapshot = this.getSnapshot();
+    const pipeline = runRegionPipeline(snapshot, { ...this.pipelineOptions, activeClusters }, this.lastPipeline);
+    this.lastPipeline = pipeline;
+    return pipeline;
+  }
+
+  getSnapshot(): GraphSnapshot {
+    if (this.cachedSnapshot && this.snapshotVersion === this.graph.version) return this.cachedSnapshot;
+    this.cachedSnapshot = this.graph.snapshot();
+    this.snapshotVersion = this.graph.version;
+    return this.cachedSnapshot;
+  }
+
+  getRegions(): readonly RegionGeometry[] {
+    return this.lastPipeline?.regions ?? [];
+  }
+
+  getValidation(): ValidationResult {
+    return this.lastPipeline?.validation ?? emptyValidation();
+  }
+
+  isValid(): boolean {
+    return this.lastPipeline?.valid ?? false;
+  }
+
+  get frame(): number {
+    return this.frameCounter;
+  }
+
+  get viewport(): Viewport {
+    return this._viewport;
+  }
+
+  setViewport(viewport: Viewport): void {
+    this._viewport = viewport;
+  }
+
+  /** Invalidate cached geometry so the next tick recomputes everything. */
+  invalidate(): void {
+    this.lastPipeline = null;
+    this.snapshotVersion = -1;
+    this.cachedSnapshot = null;
+  }
+
+  // ------------------------------------------------------------------
+  // Internals
+  // ------------------------------------------------------------------
+
+  private clusterVersionsChanged(): boolean {
+    if (!this.lastPipeline) return true;
+    for (const c of this.graph.clusterIdsList()) {
+      const v = this.graph.getCluster(c).version;
+      if (this.lastPipeline.clusterVersions.get(c) !== v) return true;
+    }
+    return this.graph.clusterIdsList().length !== this.lastPipeline.clusterVersions.size;
+  }
+
+  /**
+   * Pull cluster members toward their partition cell centres.
+   *
+   * Only used by `strict-geometry`. Two node clouds that overlap produce
+   * interlocking organic contours which no translation can separate, so before
+   * contour extraction we physically move each cluster's members into the convex
+   * cell the partition assigned them. The pull is applied directly to positions
+   * (not as a force) with a bounded per-frame step, so it converges quickly without
+   * teleporting nodes, and it is proportional to how far outside the target the
+   * cluster currently is.
+   */
+  /**
+   * Push whole cluster clouds apart until their enclosing radii are at least
+   * `minimumSpacing` apart. A bounded positional projection (move each cloud half the
+   * deficit, no accumulated velocity), so unlike a force it converges instead of
+   * drifting. Fixed nodes are not moved.
+   */
+  private separateClusters(passes = 2): void {
+    const clusterCount = this.graph.clusterCount;
+    if (clusterCount < 2) return;
+    const spacing = this.pipelineOptions.minimumSpacing;
+    const n = this.graph.nodeCount;
+    const xs = this.graph.xArray();
+    const ys = this.graph.yArray();
+    const rad = this.graph.radiusArray();
+    const clusterArr = this.graph.clusterArray();
+    const ids = this.graph.nodeIdArray();
+
+    const byCluster = new Map<number, number[]>();
+    for (let i = 0; i < n; i++) {
+      const c = clusterArr[i];
+      if (c < 0) continue;
+      const list = byCluster.get(c) ?? [];
+      list.push(i);
+      byCluster.set(c, list);
+    }
+    const cids = [...byCluster.keys()];
+    if (cids.length < 2) return;
+    const cx = new Float64Array(cids.length);
+    const cy = new Float64Array(cids.length);
+    const cr = new Float64Array(cids.length);
+
+    for (let pass = 0; pass < passes; pass++) {
+      for (let k = 0; k < cids.length; k++) {
+        const slots = byCluster.get(cids[k])!;
+        let sx = 0;
+        let sy = 0;
+        for (const i of slots) {
+          sx += xs[i];
+          sy += ys[i];
+        }
+        const m = Math.max(1, slots.length);
+        const mx = sx / m;
+        const my = sy / m;
+        cx[k] = mx;
+        cy[k] = my;
+        // Robust radius (90th percentile + max node radius): a single stretched
+        // bridge endpoint must not inflate the separation target, or clusters chase
+        // each other outward without bound.
+        const ds: number[] = [];
+        let maxRad = 0;
+        for (const i of slots) {
+          ds.push(Math.hypot(xs[i] - mx, ys[i] - my));
+          if (rad[i] > maxRad) maxRad = rad[i];
+        }
+        ds.sort((p, q) => p - q);
+        const p90 = ds.length > 0 ? ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.9))] : 0;
+        cr[k] = Math.min(900, p90 + maxRad);
+      }
+      for (let a = 0; a < cids.length; a++) {
+        for (let b = a + 1; b < cids.length; b++) {
+          const dx = cx[b] - cx[a];
+          const dy = cy[b] - cy[a];
+          const d = Math.hypot(dx, dy);
+          const need = cr[a] + cr[b] + spacing;
+          if (d >= need || d < 1e-6) continue;
+          const push = (need - d) * 0.5;
+          const ux = dx / d;
+          const uy = dy / d;
+          const sa = byCluster.get(cids[a])!;
+          const sb = byCluster.get(cids[b])!;
+          for (const i of sa) {
+            if (this.graph.isNodeFixed(ids[i])) continue;
+            xs[i] -= ux * push;
+            ys[i] -= uy * push;
+            this.graph.touchNode(ids[i]);
+          }
+          for (const i of sb) {
+            if (this.graph.isNodeFixed(ids[i])) continue;
+            xs[i] += ux * push;
+            ys[i] += uy * push;
+            this.graph.touchNode(ids[i]);
+          }
+          cx[a] -= ux * push;
+          cy[a] -= uy * push;
+          cx[b] += ux * push;
+          cy[b] += uy * push;
+        }
+      }
+    }
+  }
+
+  private applyCellContainment(): void {
+    const regions = this.lastPipeline?.regions;
+    if (!regions || regions.length === 0) return;
+    const xs = this.graph.xArray();
+    const ys = this.graph.yArray();
+    const ids = this.graph.nodeIdArray();
+    const clusterArr = this.graph.clusterArray();
+
+    // Use the real hard-boundary polygon (not a bounding circle): a node can be
+    // outside the region yet inside its bounding box, and pulling on the bbox centre
+    // would then smear the cloud instead of containing it.
+    const byCluster = new Map<number, { ring: readonly { x: number; y: number }[]; cx: number; cy: number }>();
+    for (const region of regions) {
+      if (region.hardBoundary.length < 3) continue;
+      let cx = 0;
+      let cy = 0;
+      for (const p of region.hardBoundary) {
+        cx += p.x;
+        cy += p.y;
+      }
+      const k = region.hardBoundary.length;
+      byCluster.set(region.regionId, { ring: region.hardBoundary, cx: cx / k, cy: cy / k });
+    }
+
+    for (let i = 0; i < this.graph.nodeCount; i++) {
+      const cid = clusterArr[i];
+      if (cid < 0) continue;
+      const target = byCluster.get(cid);
+      if (!target) continue;
+      if (this.graph.isNodeFixed(ids[i])) continue;
+      if (pointInRing({ x: xs[i], y: ys[i] }, target.ring)) continue;
+      const dx = target.cx - xs[i];
+      const dy = target.cy - ys[i];
+      const d = Math.hypot(dx, dy) || 1;
+      // Move a solid fraction of the way to the region centre; a few frames converge.
+      const step = Math.min(d, Math.max(2, d * 0.5));
+      xs[i] += (dx / d) * step;
+      ys[i] += (dy / d) * step;
+      this.graph.touchNode(ids[i]);
+    }
+  }
+
+  private neighbourCtx = {
+    queryCircle: (cx: number, cy: number, r: number, out?: ScratchSet): ScratchSet => {
+      return this.neighbourIndex.queryCircle(cx, cy, r, out ?? this.scratch);
+    },
+  };
+
+  private rebuildNeighbourIndex(force = false): void {
+    const n = this.graph.nodeCount;
+    if (!force && n === this.neighbourIndex.size) {
+      // Incremental: update only moved nodes.
+      for (const id of this.graph.getMovedNodes()) {
+        if (!this.graph.hasNode(id)) {
+          this.neighbourIndex.remove(id);
+          continue;
+        }
+        const slot = this.graph.nodeSlotIndex(id);
+        const r = this.graph.radiusArray()[slot];
+        this.neighbourIndex.update(id, {
+          minX: this.graph.xArray()[slot] - r,
+          minY: this.graph.yArray()[slot] - r,
+          maxX: this.graph.xArray()[slot] + r,
+          maxY: this.graph.yArray()[slot] + r,
+        });
+      }
+      this.neighbourIndex.reindex();
+      return;
+    }
+    this.neighbourIndex.clear();
+    for (let i = 0; i < n; i++) {
+      const id = this.graph.nodeIdArray()[i];
+      const x = this.graph.xArray()[i];
+      const y = this.graph.yArray()[i];
+      const r = this.graph.radiusArray()[i];
+      this.neighbourIndex.insert(id, { minX: x - r, minY: y - r, maxX: x + r, maxY: y + r });
+    }
+    this.neighbourIndex.reindex();
+  }
+}
+
+function now(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function emptyValidation(): ValidationResult {
+  return {
+    valid: false,
+    violations: [],
+    minimumObservedSpacing: Number.POSITIVE_INFINITY,
+    selfIntersections: [],
+    overlappingPairs: [],
+    touchingPairs: [],
+    computationTime: 0,
+    pairsChecked: 0,
+  };
+}
+
+function emptyTimings(): PipelineTimings {
+  return { readMs: 0, envelopeMs: 0, contourMs: 0, solverMs: 0, validateMs: 0, totalMs: 0 };
+}
+
+export type { Vp };

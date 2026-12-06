@@ -1,0 +1,39 @@
+[package]
+name = "compute-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Rust/WASM compute kernels for partitiongraph (scalar + wasm SIMD)"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = []
+# Enables the hand-vectorised f64x2 / f32x4 kernel variants in src/simd.rs.
+# Built as a SEPARATE artifact (pkg-simd/) because a module containing v128
+# instructions fails to INSTANTIATE on engines without the fixed-width SIMD
+# proposal -- so the probe has to happen before instantiation.
+simd = []
+
+[dependencies]
+
+# wasm-bindgen is deliberately NOT a dependency: every kernel is a plain
+# `#[no_mangle] extern "C"` function taking raw pointers into linear memory.
+# That keeps the wasm export names stable (no hash suffixes), leaves the module
+# with ZERO imports (it instantiates with `{}`), and removes the wasm-bindgen-cli
+# / wasm-opt build step from the critical path. See docs/wasm-backend.md.
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = true
+
+# wasm-pack would otherwise run wasm-opt, which is slow (minutes) and on this
+# toolchain hangs on the SIMD artifact. The kernels are already opt-level=3 +
+# fat-LTO, so the extra pass is not needed.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

@@ -1,0 +1,513 @@
+import type { Graph } from "@partitiongraph/core";
+import { NodeFlag } from "@partitiongraph/core";
+import * as spatialModule from "@partitiongraph/spatial";
+
+/**
+ * Node-level force simulation.
+ *
+ * ## Model
+ *
+ * A velocity-damped force integrator (the standard approach for graph layout)
+ * with five forces applied per node:
+ *
+ *  1. **Edge attraction** — Hooke springs along edges, rest length proportional to
+ *     the endpoints' radii.
+ *  2. **Node repulsion** — inverse-square Coulomb repulsion, evaluated only over
+ *     spatial-hash neighbours (not all pairs).
+ *  3. **Cluster attraction** — pulls members toward the cluster's centroid/target.
+ *  4. **Node collision** — hard non-penetration, applied as a positional
+ *     correction rather than a force so it cannot be overwhelmed by repulsion.
+ *  5. **Centering** — weak pull toward the origin to stop disconnected components
+ *     drifting to infinity.
+ *
+ * ## Why not a pure force model
+ *
+ * Forces alone cannot *guarantee* non-penetration: any finite repulsion constant
+ * can be exceeded. Collision is therefore resolved as a projection step after
+ * integration (see `applyCollisions`), which is what makes the no-overlap property
+ * hold to tolerance rather than merely "look right".
+ *
+ * ## Determinism
+ *
+ * No `Math.random()` anywhere. The integrator is a pure function of the graph
+ * state plus parameters, so identical inputs give bit-identical trajectories —
+ * required for reproducible benchmarks.
+ */
+
+export interface ForceParams {
+  /** Hooke constant for edge springs. */
+  readonly edgeStrength: number;
+  /** Desired edge length in world units. */
+  readonly edgeLength: number;
+  /** Coulomb repulsion constant. */
+  readonly repulsionStrength: number;
+  /** Minimum distance used to clamp the repulsion singularity. */
+  readonly repulsionMinDistance: number;
+  /** Pull of members toward their cluster centroid. */
+  readonly clusterStrength: number;
+  /** Weak pull toward the world origin. */
+  readonly centeringStrength: number;
+  /** Velocity decay per step (0 = no damping, 1 = full stop). */
+  readonly damping: number;
+  /** Velocity magnitude clamp. */
+  readonly maxVelocity: number;
+  /** Per-step time scale. */
+  readonly timeStep: number;
+  /** Whether to run node-node collision projection. */
+  readonly collisions: boolean;
+  /** Extra clearance required between node circles. */
+  readonly collisionPadding: number;
+}
+
+export const DEFAULT_FORCE_PARAMS: ForceParams = {
+  edgeStrength: 0.02,
+  edgeLength: 60,
+  repulsionStrength: 900,
+  repulsionMinDistance: 8,
+  clusterStrength: 0.008,
+  centeringStrength: 0.0006,
+  damping: 0.86,
+  maxVelocity: 40,
+  timeStep: 1,
+  collisions: true,
+  collisionPadding: 1,
+};
+
+/** Size of the dense id->slot lookup array: max node id + 1, capped defensively. */
+function slotDenseSize(graph: Graph): number {
+  const ids = graph.nodeIdArray();
+  let max = 0;
+  for (let i = 0; i < graph.nodeCount; i++) if (ids[i] > max) max = ids[i];
+  // Ids are dense integers assigned by the store, so this is nodeCount in practice.
+  return max + 1;
+}
+
+export interface StepStats {
+  readonly movedNodes: number;
+  readonly maxDisplacement: number;
+  readonly totalKinetic: number;
+  readonly collisionsResolved: number;
+}
+
+/**
+ * Advance the simulation by one step.
+ *
+ * Works directly on the graph's typed arrays; the spatial hash is passed in so the
+ * caller controls rebuild cadence (rebuild once per step is the correct trade-off
+ * for graphs of this size and avoids stale neighbourhoods).
+ */
+export function stepNodeForces(
+  graph: Graph,
+  neighbourIndex: { queryCircle(cx: number, cy: number, r: number, out?: { items: number[]; clear(): void; size: number }): { items: number[]; clear(): void; size: number } },
+  params: ForceParams = DEFAULT_FORCE_PARAMS
+): StepStats {
+  const n = graph.nodeCount;
+  const xs = graph.xArray();
+  const ys = graph.yArray();
+  const vx = graph.vxArray();
+  const vy = graph.vyArray();
+  const radius = graph.radiusArray();
+  const cluster = graph.clusterArray();
+  const flags = graph.flagsArray();
+  const mass = graph.massArray();
+  const ids = graph.nodeIdArray();
+
+  // --- Cluster centroids for cluster attraction. ---
+  // Computed once per step from live positions, not from cached state, so the
+  // force is consistent with the geometry used for region updates.
+  const centroidSumX = new Map<number, number>();
+  const centroidSumY = new Map<number, number>();
+  const centroidCount = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    const ci = cluster[i];
+    if (ci < 0) continue;
+    centroidSumX.set(ci, (centroidSumX.get(ci) ?? 0) + xs[i]);
+    centroidSumY.set(ci, (centroidSumY.get(ci) ?? 0) + ys[i]);
+    centroidCount.set(ci, (centroidCount.get(ci) ?? 0) + 1);
+  }
+
+  // --- Repulsion via spatial neighbours. ---
+  let out = { items: [] as number[], clear() { this.items.length = 0; }, size: 0 };
+  const maxRepulseRange = params.edgeLength * 2.2;
+
+  // Dense id -> slot lookup. `graph.nodeSlotIndex` is a Map lookup and this loop
+  // performs one per neighbour (hundreds of thousands per step), so resolving them
+  // through a flat array is a large, purely-mechanical win.
+  const slotById = new Int32Array(slotDenseSize(graph)).fill(-1);
+  for (let i = 0; i < n; i++) slotById[ids[i]] = i;
+
+  // --- Repulsion + centering + cluster attraction, one symmetric pass. ---
+  //
+  // The previous implementation queried the neighbourhood for EVERY node and then
+  // tested both directions of every pair, so each interaction was evaluated twice
+  // (once from i, once from j) and the query itself was paid n times. This version
+  // walks each unordered pair once and applies equal-and-opposite impulses
+  // (Newton's third law), which halves the arithmetic and — because the inner loop
+  // is the dominant cost — roughly halves the step.
+  //
+  // Determinism is preserved: the traversal order is (i, neighbours of i in hash
+  // order, j > i), which is a pure function of the input state.
+  const fxArr = new Float64Array(n);
+  const fyArr = new Float64Array(n);
+
+  for (let i = 0; i < n; i++) {
+    out = neighbourIndex.queryCircle(xs[i], ys[i], maxRepulseRange) as typeof out;
+    const cell = out.items;
+    for (let k = 0; k < cell.length; k++) {
+      const otherId = cell[k];
+      if (otherId === ids[i]) continue;
+      const j = slotById[otherId];
+      if (j <= i) continue; // each unordered pair once
+      const dx = xs[i] - xs[j];
+      const dy = ys[i] - ys[j];
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 1e-6) {
+        // Deterministic separation for coincident nodes.
+        const angle = (((i * 2654435761) ^ (j * 40503)) % 1000) / 1000 * Math.PI * 2;
+        fxArr[i] += Math.cos(angle) * 0.5;
+        fyArr[i] += Math.sin(angle) * 0.5;
+        continue;
+      }
+      const f = params.repulsionStrength / Math.max(d2, params.repulsionMinDistance * params.repulsionMinDistance);
+      const invD = 1 / Math.sqrt(d2);
+      const px = dx * invD * f;
+      const py = dy * invD * f;
+      fxArr[i] += px * mass[j];
+      fyArr[i] += py * mass[j];
+      fxArr[j] -= px * mass[i];
+      fyArr[j] -= py * mass[i];
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    if ((flags[i] & NodeFlag.Fixed) !== 0) continue;
+    const m = mass[i];
+    let fx = fxArr[i];
+    let fy = fyArr[i];
+
+    // Centering.
+    fx += -xs[i] * params.centeringStrength * m;
+    fy += -ys[i] * params.centeringStrength * m;
+
+    // Cluster attraction toward the live centroid.
+    const ci = cluster[i];
+    if (ci >= 0) {
+      const count = centroidCount.get(ci) ?? 0;
+      if (count > 1) {
+        const cx = (centroidSumX.get(ci) ?? 0) / count;
+        const cy = (centroidSumY.get(ci) ?? 0) / count;
+        fx += (cx - xs[i]) * params.clusterStrength * m;
+        fy += (cy - ys[i]) * params.clusterStrength * m;
+      }
+    }
+
+    vx[i] = (vx[i] + fx * params.timeStep) * params.damping;
+    vy[i] = (vy[i] + fy * params.timeStep) * params.damping;
+  }
+
+  // --- Edge attraction. ---
+  const sources = graph.edgeSourceArray();
+  const targets = graph.edgeTargetArray();
+  const weights = graph.edgeWeightArray();
+  for (let e = 0; e < graph.edgeCount; e++) {
+    const si = slotById[sources[e]];
+    const ti = slotById[targets[e]];
+    if (si < 0 || ti < 0) continue;
+    // Inter-cluster edges are drawn bridges, not layout constraints. Letting them
+    // pull would drag separate clusters into one blob and stretch a few endpoints
+    // into long spikes. Intra-cluster springs still shape each cloud normally.
+    if (cluster[si] !== cluster[ti]) continue;
+    const dx = xs[ti] - xs[si];
+    const dy = ys[ti] - ys[si];
+    const d = Math.hypot(dx, dy) || 1e-6;
+    const rest = params.edgeLength + radius[si] + radius[ti];
+    const f = params.edgeStrength * weights[e] * (d - rest);
+    const ux = dx / d;
+    const uy = dy / d;
+    const fixedS = (flags[si] & NodeFlag.Fixed) !== 0;
+    const fixedT = (flags[ti] & NodeFlag.Fixed) !== 0;
+    const share = fixedS || fixedT ? 1 : 0.5;
+    if (!fixedS) {
+      vx[si] = (vx[si] + ux * f * share) * 1;
+      vy[si] = (vy[si] + uy * f * share) * 1;
+    }
+    if (!fixedT) {
+      vx[ti] = (vx[ti] - ux * f * share) * 1;
+      vy[ti] = (vy[ti] - uy * f * share) * 1;
+    }
+  }
+
+  // --- Integrate with a velocity clamp. ---
+  let movedNodes = 0;
+  let maxDisplacement = 0;
+  let totalKinetic = 0;
+  const maxV2 = params.maxVelocity * params.maxVelocity;
+  for (let i = 0; i < n; i++) {
+    if ((flags[i] & NodeFlag.Fixed) !== 0) {
+      vx[i] = 0;
+      vy[i] = 0;
+      continue;
+    }
+    let v2 = vx[i] * vx[i] + vy[i] * vy[i];
+    if (v2 > maxV2) {
+      const s = params.maxVelocity / Math.sqrt(v2);
+      vx[i] *= s;
+      vy[i] *= s;
+      v2 = maxV2;
+    }
+    const dx = vx[i] * params.timeStep;
+    const dy = vy[i] * params.timeStep;
+    if (dx !== 0 || dy !== 0) {
+      xs[i] += dx;
+      ys[i] += dy;
+      graph.touchNode(ids[i]);
+      movedNodes++;
+      const disp = Math.hypot(dx, dy);
+      if (disp > maxDisplacement) maxDisplacement = disp;
+      totalKinetic += v2;
+    }
+  }
+
+  let collisionsResolved = 0;
+  if (params.collisions) {
+    collisionsResolved = applyCollisionsSpatial(graph, params.collisionPadding);
+  }
+
+  return { movedNodes, maxDisplacement, totalKinetic, collisionsResolved };
+}
+
+/**
+ * Hard non-penetration projection (spatial-hash accelerated).
+ *
+ * One pass of "separate overlapping circles symmetrically". This is a *position
+ * projection*, not a force, so it holds regardless of force magnitudes — the
+ * property all-force solutions cannot guarantee.
+ *
+ * Cost: the naive O(n^2) loop is hopeless above a few thousand nodes, so a fresh
+ * spatial hash is built for this pass. Node radii vary, so the grid cell is sized
+ * to `maxRadius * 2 + padding` and each node queries its own neighbourhood.
+ * Fixed nodes never move; their partner absorbs the full correction.
+ */
+export function applyCollisionsSpatial(graph: Graph, padding: number, maxPasses = 24): number {
+  const n = graph.nodeCount;
+  if (n < 2) return 0;
+  const { SpatialHash, ScratchSet } = spatialModule;
+  const xs = graph.xArray();
+  const ys = graph.yArray();
+  const radius = graph.radiusArray();
+
+  // Build the grid ONCE per call and amortise it across all projection passes.
+  // Rebuilding per pass was the dominant cost in this function (O(n) hashing x
+  // 16 passes); the geometry moves only slightly per pass so a single grid at a
+  // pad-inflated query radius is both correct and far cheaper.
+  let maxR = 0;
+  for (let i = 0; i < n; i++) if (radius[i] > maxR) maxR = radius[i];
+  const pad = maxR * 2 + padding;
+  const hash = new SpatialHash({ cellSize: Math.max(8, pad * 2) });
+  for (let i = 0; i < n; i++) {
+    hash.insert(graph.nodeIdArray()[i], {
+      minX: xs[i],
+      minY: ys[i],
+      maxX: xs[i],
+      maxY: ys[i],
+    });
+  }
+  hash.reindex();
+
+  let total = 0;
+  const scratch = new ScratchSet();
+  const box = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  for (let pass = 0; pass < maxPasses; pass++) {
+    // Refresh only the positions inside the grid (cheap: n slot writes).
+    for (let i = 0; i < n; i++) {
+      hash.update(graph.nodeIdArray()[i], { minX: xs[i], minY: ys[i], maxX: xs[i], maxY: ys[i] });
+    }
+    hash.reindex();
+    const resolved = collisionPassWithIndex(graph, hash, padding, pad, scratch, box);
+    total += resolved;
+    if (resolved === 0) break;
+  }
+  return total;
+}
+
+function collisionPassWithIndex(
+  graph: Graph,
+  hash: InstanceType<typeof spatialModule.SpatialHash>,
+  padding: number,
+  pad: number,
+  scratch: { items: number[]; clear(): void; size: number },
+  box: { minX: number; minY: number; maxX: number; maxY: number }
+): number {
+  const n = graph.nodeCount;
+  const xs = graph.xArray();
+  const ys = graph.yArray();
+  const radius = graph.radiusArray();
+  const flags = graph.flagsArray();
+  const ids = graph.nodeIdArray();
+  let resolved = 0;
+  for (let i = 0; i < n; i++) {
+    box.minX = xs[i] - pad;
+    box.minY = ys[i] - pad;
+    box.maxX = xs[i] + pad;
+    box.maxY = ys[i] + pad;
+    hash.query(box, scratch as never);
+    const idI = ids[i];
+    for (const otherId of scratch.items) {
+      if (otherId === idI) continue;
+      const j = graph.nodeSlotIndex(otherId);
+      if (j <= i) continue;
+      const dx = xs[j] - xs[i];
+      const dy = ys[j] - ys[i];
+      const minD = radius[i] + radius[j] + padding;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= minD * minD) continue;
+      if (d2 < 1e-12) {
+        xs[j] += minD * 0.01;
+        ys[j] += minD * 0.01;
+        graph.touchNode(ids[j]);
+        resolved++;
+        continue;
+      }
+      const d = Math.sqrt(d2);
+      const overlap = minD - d;
+      const ux = dx / d;
+      const uy = dy / d;
+      const fixedI = (flags[i] & NodeFlag.Fixed) !== 0;
+      const fixedJ = (flags[j] & NodeFlag.Fixed) !== 0;
+      if (fixedI && fixedJ) continue;
+      const wi = fixedI ? 0 : fixedJ ? 1 : 0.5;
+      const wj = fixedJ ? 0 : fixedI ? 1 : 0.5;
+      xs[i] -= ux * overlap * wi;
+      ys[i] -= uy * overlap * wi;
+      xs[j] += ux * overlap * wj;
+      ys[j] += uy * overlap * wj;
+      if (!fixedI) graph.touchNode(ids[i]);
+      if (!fixedJ) graph.touchNode(ids[j]);
+      resolved++;
+    }
+  }
+  return resolved;
+}
+
+function collisionPass(graph: Graph, padding: number): number {
+  const { SpatialHash, ScratchSet } = spatialModule;
+  const n = graph.nodeCount;
+  if (n < 2) return 0;
+  const xs = graph.xArray();
+  const ys = graph.yArray();
+  const radius = graph.radiusArray();
+  const flags = graph.flagsArray();
+  const ids = graph.nodeIdArray();
+
+  let maxR = 0;
+  for (let i = 0; i < n; i++) if (radius[i] > maxR) maxR = radius[i];
+  const cellSize = Math.max(4, maxR * 2 + padding);
+  const hash = new SpatialHash({ cellSize });
+  for (let i = 0; i < n; i++) {
+    hash.insert(ids[i], {
+      minX: xs[i] - radius[i],
+      minY: ys[i] - radius[i],
+      maxX: xs[i] + radius[i],
+      maxY: ys[i] + radius[i],
+    });
+  }
+  hash.reindex();
+
+  const scratch = new ScratchSet();
+  const box = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  let resolved = 0;
+  for (let i = 0; i < n; i++) {
+    // Query a box large enough to contain any possible overlap partner.
+    box.minX = xs[i] - (radius[i] + maxR + padding);
+    box.minY = ys[i] - (radius[i] + maxR + padding);
+    box.maxX = xs[i] + (radius[i] + maxR + padding);
+    box.maxY = ys[i] + (radius[i] + maxR + padding);
+    hash.query(box, scratch);
+    const idI = ids[i];
+    for (const otherId of scratch.items) {
+      if (otherId === idI) continue;
+      const j = graph.nodeSlotIndex(otherId);
+      // Each pair once: process only when this is the lower slot index.
+      if (j <= i) continue;
+      const dx = xs[j] - xs[i];
+      const dy = ys[j] - ys[i];
+      const minD = radius[i] + radius[j] + padding;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= minD * minD) continue;
+      if (d2 < 1e-12) {
+        // Deterministic nudge for perfectly coincident nodes.
+        xs[j] += minD * 0.01;
+        ys[j] += minD * 0.01;
+        graph.touchNode(ids[j]);
+        resolved++;
+        continue;
+      }
+      const d = Math.sqrt(d2);
+      const overlap = minD - d;
+      const ux = dx / d;
+      const uy = dy / d;
+      const fixedI = (flags[i] & NodeFlag.Fixed) !== 0;
+      const fixedJ = (flags[j] & NodeFlag.Fixed) !== 0;
+      if (fixedI && fixedJ) continue;
+      const wi = fixedI ? 0 : fixedJ ? 1 : 0.5;
+      const wj = fixedJ ? 0 : fixedI ? 1 : 0.5;
+      xs[i] -= ux * overlap * wi;
+      ys[i] -= uy * overlap * wi;
+      xs[j] += ux * overlap * wj;
+      ys[j] += uy * overlap * wj;
+      if (!fixedI) graph.touchNode(ids[i]);
+      if (!fixedJ) graph.touchNode(ids[j]);
+      resolved++;
+    }
+  }
+  return resolved;
+}
+
+/** Older O(n^2) reference implementation, retained for correctness cross-checks. */
+export function applyCollisionsBruteForce(graph: Graph, padding: number, maxPasses = 16): number {
+  let total = 0;
+  for (let pass = 0; pass < maxPasses; pass++) {
+    const r = bruteForcePass(graph, padding);
+    total += r;
+    if (r === 0) break;
+  }
+  return total;
+}
+
+function bruteForcePass(graph: Graph, padding: number): number {
+  const n = graph.nodeCount;
+  const xs = graph.xArray();
+  const ys = graph.yArray();
+  const radius = graph.radiusArray();
+  const flags = graph.flagsArray();
+  const ids = graph.nodeIdArray();
+  let resolved = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const dx = xs[j] - xs[i];
+      const dy = ys[j] - ys[i];
+      const minD = radius[i] + radius[j] + padding;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= minD * minD || d2 < 1e-12) continue;
+      const d = Math.sqrt(d2);
+      const overlap = minD - d;
+      const ux = dx / d;
+      const uy = dy / d;
+      const fixedI = (flags[i] & NodeFlag.Fixed) !== 0;
+      const fixedJ = (flags[j] & NodeFlag.Fixed) !== 0;
+      if (fixedI && fixedJ) continue;
+      const wi = fixedI ? 0 : fixedJ ? 1 : 0.5;
+      const wj = fixedJ ? 0 : fixedI ? 1 : 0.5;
+      const cx = ux * overlap;
+      const cy = uy * overlap;
+      xs[i] -= cx * wi;
+      ys[i] -= cy * wi;
+      xs[j] += cx * wj;
+      ys[j] += cy * wj;
+      if (!fixedI) graph.touchNode(ids[i]);
+      if (!fixedJ) graph.touchNode(ids[j]);
+      resolved++;
+    }
+  }
+  return resolved;
+}

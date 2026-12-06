@@ -1,0 +1,9 @@
+# Rust build output
+target/
+# wasm artifacts produced by build.mjs (rebuilt on demand; not committed)
+pkg/
+pkg-simd/
+# temporary shared-memory artifact for the threads experiment
+.threads-experiment/
+# tsdown output
+dist/

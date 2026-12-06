@@ -1,0 +1,51 @@
+{
+  "name": "partitiongraph",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@11.13.0",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "tsc -p tsconfig.check.json --noEmit",
+    "lint": "tsc -p tsconfig.check.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:unit": "vitest run tests/unit",
+    "test:geometry": "vitest run tests/geometry",
+    "test:constraint": "vitest run tests/constraint",
+    "test:layout": "vitest run tests/layout",
+    "test:integration": "vitest run tests/integration",
+    "test:regression": "vitest run tests/regression",
+    "playground:dev": "npm run dev -w @partitiongraph/playground",
+    "bench:node": "node --expose-gc benchmark/dist/run-node.js",
+    "bench:browser": "node scripts/bench-browser.mjs",
+    "bench:all": "node scripts/bench-all.mjs",
+    "ci": "npm run typecheck && npm run test && npm run build",
+    "build:all": "node scripts/build-all.mjs",
+    "build:backends": "node scripts/build-backends.mjs",
+    "verify:playground": "node scripts/verify-playground.mjs",
+    "verify": "node scripts/build-all.mjs && npm run typecheck && npx vitest run && node scripts/verify-playground.mjs",
+    "playground:build": "npm run build -w @partitiongraph/playground",
+    "test:compute": "vitest run tests/compute tests/compute-webgpu",
+    "test:gpu": "vitest run tests/compute-webgpu"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^24.10.1",
+    "@webgpu/types": "^0.1.66",
+    "playwright": "1.65.2",
+    "tsdown": "0.23.8",
+    "typescript": "5.9.3",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  },
+  "workspaces": [
+    "packages/*",
+    "benchmark",
+    "playground",
+    "crate/*"
+  ]
+}

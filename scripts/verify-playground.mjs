@@ -1,0 +1,241 @@
+/**
+ * Playground smoke test.
+ *
+ * Boots the built playground in real Chrome, waits for the first rendered frames,
+ * and asserts the engine produced valid geometry. This is the "can a human actually
+ * open and use it" check; it fails loudly if the page errors or renders nothing.
+ */
+import { mkdirSync } from "node:fs";
+import { createServer } from "vite";
+import { chromium } from "playwright";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// Screenshots are diagnostics, not deliverables: keep them inside the repo
+// (.tmp is ignored) so the script does not depend on an absolute path that only
+// existed on one machine.
+const shots = resolve(root, ".tmp/playground-shots");
+mkdirSync(shots, { recursive: true });
+
+const server = await createServer({
+  root: resolve(root, "playground"),
+  configFile: resolve(root, "playground/vite.config.ts"),
+  server: { host: "127.0.0.1", port: 5175, strictPort: true, hmr: false },
+});
+await server.listen();
+const port = server.httpServer.address().port;
+const browser = await chromium.launch({
+  headless: true,
+  channel: "chrome",
+  args: ["--enable-unsafe-swiftshader", "--use-gl=angle", "--ignore-gpu-blocklist"],
+});
+const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+page.on("console", (m) => {
+  if (m.type() !== "error") return;
+  const text = m.text();
+  // A missing favicon is not a playground defect; everything else is.
+  if (/favicon/i.test(text)) return;
+  errors.push(text);
+});
+
+let ok = false;
+let detail = "";
+try {
+  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle", timeout: 60000 });
+  // The sidebar metrics fill in only once a frame has rendered.
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector("#metrics");
+      return el !== null && el.textContent !== null && el.textContent.includes("FPS");
+    },
+    { timeout: 60000 }
+  );
+  await page.waitForTimeout(2500);
+  const metrics = await page.evaluate(() => {
+    const el = document.querySelector("#metrics");
+    const out = {};
+    if (!el) return out;
+    const dts = el.querySelectorAll("dt");
+    const dds = el.querySelectorAll("dd");
+    for (let i = 0; i < dts.length; i++) out[dts[i].textContent ?? ""] = dds[i]?.textContent ?? "";
+    return out;
+  });
+  const validation = await page.evaluate(() => document.querySelector("#validation")?.textContent ?? "");
+  const errBanner = await page.evaluate(() => {
+    const el = document.querySelector("#error-banner");
+    return el && !el.hasAttribute("hidden") ? el.textContent : null;
+  });
+  const canvases = await page.evaluate(() => document.querySelectorAll("canvas").length);
+
+  // ---- compute backend panel: drive it for real ------------------------------
+  async function runCompute(kind) {
+    await page.selectOption("#compute-backend", kind);
+    await page.click("#run-compute");
+    await page.waitForFunction(
+      () => document.querySelectorAll("#compute-results table tbody tr").length > 0,
+      { timeout: 120000 }
+    );
+    return page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll("#compute-results table tbody tr")).map((tr) =>
+        Array.from(tr.querySelectorAll("td")).map((td) => td.textContent ?? "")
+      );
+      const status = document.querySelector("#compute-status")?.textContent ?? "";
+      return { rows, status };
+    });
+  }
+  const compute = {};
+  for (const kind of ["typescript", "wasm", "webgpu", "auto"]) {
+    try {
+      compute[kind] = await runCompute(kind);
+    } catch (err) {
+      compute[kind] = { error: err instanceof Error ? err.message : String(err), rows: [] };
+    }
+  }
+  // ---- does the LIVE frame loop follow the selected backend? -----------------
+  async function readForceBackend() {
+    return page.evaluate(() => {
+      const el = document.querySelector("#metrics");
+      if (!el) return "";
+      const dts = el.querySelectorAll("dt");
+      const dds = el.querySelectorAll("dd");
+      for (let i = 0; i < dts.length; i++) {
+        if ((dts[i].textContent ?? "").includes("Force backend")) return dds[i]?.textContent ?? "";
+      }
+      return "";
+    });
+  }
+  async function waitLiveBackend(kind, timeoutMs) {
+    await page.selectOption("#compute-backend", kind);
+    const deadline = Date.now() + timeoutMs;
+    let last = "";
+    while (Date.now() < deadline) {
+      last = await readForceBackend();
+      if (kind === "typescript") {
+        if (last === "typescript") return last;
+      } else if (last.startsWith(kind)) {
+        return last;
+      } else if (/unavailable|fallback/.test(last)) {
+        return last; // backend could not run here; the frame loop fell back honestly
+      }
+      await page.waitForTimeout(300);
+    }
+    return last || "(timeout)";
+  }
+  const liveBackends = {
+    typescript: await waitLiveBackend("typescript", 8000),
+    wasm: await waitLiveBackend("wasm", 20000),
+    webgpu: await waitLiveBackend("webgpu", 30000),
+  };
+  // Leave it on Auto for the final state.
+  await page.selectOption("#compute-backend", "auto");
+  await page.waitForTimeout(500);
+  const liveAuto = await readForceBackend();
+
+  // ---- spiderweb GPU renderer: mount it in the real playground ----------------
+  await page.click('#renderer-buttons button[data-backend="spiderweb"]');
+  await page.waitForTimeout(2500);
+  const spider = await page.evaluate(() => {
+    const host = document.querySelector("#canvas-host");
+    const banner = document.querySelector("#error-banner");
+    return {
+      canvases: host ? host.querySelectorAll("canvas").length : 0,
+      hasWebgpu: typeof navigator !== "undefined" && !!(navigator).gpu,
+      banner: banner && !banner.hasAttribute("hidden") ? banner.textContent : null,
+      fps: (() => {
+        const el = document.querySelector("#metrics");
+        const dts = el ? el.querySelectorAll("dt") : [];
+        const dds = el ? el.querySelectorAll("dd") : [];
+        for (let i = 0; i < dts.length; i++) if ((dts[i].textContent ?? "") === "FPS") return dds[i]?.textContent ?? "";
+        return "";
+      })(),
+    };
+  });
+  // Grow the dataset while spiderweb is mounted: this resizes its GPU buffers and is
+  // exactly the path that used to spam "used in submit while destroyed".
+  await page.selectOption("#scale", "medium");
+  await page.click("#apply-dataset");
+  await page.waitForTimeout(2500);
+  spider.grownFps = await page.evaluate(() => {
+    const el = document.querySelector("#metrics");
+    const dts = el ? el.querySelectorAll("dt") : [];
+    const dds = el ? el.querySelectorAll("dd") : [];
+    for (let i = 0; i < dts.length; i++) if ((dts[i].textContent ?? "") === "FPS") return dds[i]?.textContent ?? "";
+    return "";
+  });
+  spider.errorBannerAfterGrow = await page.evaluate(() => {
+    const b = document.querySelector("#error-banner");
+    return b && !b.hasAttribute("hidden") ? b.textContent : null;
+  });
+  await page.screenshot({ path: resolve(shots, "pg-spiderweb-medium.png") });
+
+  // Same page with the WebGL2 fallback forced, to prove both backends render in situ.
+  await page.goto(`http://127.0.0.1:${port}/?webgl2`, { waitUntil: "networkidle", timeout: 60000 });
+  await page.waitForFunction(
+    () => (document.querySelector("#metrics")?.textContent ?? "").includes("FPS"),
+    { timeout: 60000 }
+  );
+  await page.click('#renderer-buttons button[data-backend="spiderweb"]');
+  await page.waitForTimeout(2500);
+  const spiderWebgl2 = await page.evaluate(() => {
+    const host = document.querySelector("#canvas-host");
+    const banner = document.querySelector("#error-banner");
+    return {
+      canvases: host ? host.querySelectorAll("canvas").length : 0,
+      banner: banner && !banner.hasAttribute("hidden") ? banner.textContent : null,
+    };
+  });
+  await page.screenshot({ path: resolve(shots, "pg-spiderweb-webgl2.png") });
+
+  const tsRows = compute.typescript?.rows ?? [];
+  const tsAllPass = tsRows.length > 0 && tsRows.every((r) => (r[5] ?? "").includes("✓"));
+
+  const liveOk =
+    liveBackends.typescript === "typescript" &&
+    (liveBackends.wasm.startsWith("wasm") || /unavailable|fallback/.test(liveBackends.wasm)) &&
+    (liveBackends.webgpu.startsWith("webgpu") || /unavailable|fallback/.test(liveBackends.webgpu));
+
+  const spiderOk =
+    spider.canvases > 0 &&
+    spider.errorBannerAfterGrow === null &&
+    Number(spider.grownFps) > 0 &&
+    spider.banner === null &&
+    Number(spider.fps) > 0 &&
+    spiderWebgl2.canvases > 0 &&
+    spiderWebgl2.banner === null;
+  ok = canvases > 0 && Number(metrics["Regions"] ?? "0") > 0 && !errBanner && tsAllPass && liveOk && spiderOk;
+  detail = JSON.stringify(
+    {
+      canvases,
+      metrics,
+      validation: validation.slice(0, 120),
+      errBanner,
+      compute: {
+        typescript: compute.typescript,
+        wasm: compute.wasm,
+        webgpu: compute.webgpu,
+        auto: compute.auto,
+      },
+      liveBackends: { ...liveBackends, auto: liveAuto },
+      spiderweb: spider,
+      spiderWebgl2,
+    },
+    null,
+    2
+  );
+} catch (err) {
+  detail = `verification failed: ${err instanceof Error ? err.message : String(err)}`;
+} finally {
+  await browser.close();
+  await server.close();
+}
+
+console.log(detail);
+if (errors.length > 0) {
+  console.log("console errors:");
+  for (const e of errors.slice(0, 8)) console.log("  " + e);
+}
+console.log(ok && errors.length === 0 ? "PLAYGROUND_OK" : "PLAYGROUND_FAILED");
+process.exitCode = ok ? 0 : 1;

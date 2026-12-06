@@ -1,0 +1,28 @@
+{
+  "name": "@partitiongraph/playground",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive playground and benchmark dashboard",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@partitiongraph/core": "*",
+    "@partitiongraph/engine": "*",
+    "@partitiongraph/benchmark": "*",
+    "@partitiongraph/compute": "*",
+    "@partitiongraph/compute-wasm": "*",
+    "@partitiongraph/compute-webgpu": "*",
+    "@partitiongraph/layout": "*",
+    "@partitiongraph/renderer": "*",
+    "@partitiongraph/renderer-sigma": "*",
+    "@partitiongraph/renderer-g6": "*",
+    "@partitiongraph/renderer-pixi": "*"
+  },
+  "devDependencies": {
+    "vite": "8.4.1"
+  }
+}

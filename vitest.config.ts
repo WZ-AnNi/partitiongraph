@@ -1,0 +1,29 @@
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    include: ["tests/**/*.test.ts"],
+    environment: "node",
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
+    pool: "forks",
+    reporters: ["default"],
+  },
+  resolve: {
+    alias: {
+      "@partitiongraph/core": new URL("./packages/core/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/geometry": new URL("./packages/geometry/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/spatial": new URL("./packages/spatial/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/shape": new URL("./packages/shape/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/constraint": new URL("./packages/constraint/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/layout": new URL("./packages/layout/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/engine": new URL("./packages/engine/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/renderer": new URL("./packages/renderer/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/benchmark": new URL("./benchmark/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/compute": new URL("./packages/compute/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/compute-webgpu": new URL("./packages/compute-webgpu/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/compute-wasm": new URL("./crate/compute-wasm/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/spiderweb": new URL("./packages/renderer-spiderweb/src/index.ts", import.meta.url).pathname,
+    },
+  },
+});

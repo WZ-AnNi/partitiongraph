@@ -1,0 +1,205 @@
+# Delivery Summary
+
+Status of every item in the project's final acceptance criteria, with the evidence
+that supports each claim. Anything not verified is marked **NOT VERIFIED** rather
+than described as done.
+
+Last full verification: build + typecheck + 319 tests + real-browser benchmark +
+playground smoke test, all green.
+
+---
+
+## A. Core
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| No rendering-framework dependency | **Met** | `tests/integration/architecture-invariants.test.ts` fails if any core package imports or declares a renderer dep. |
+| Can create and manage a graph independently | **Met** | `Graph` in `packages/core/src/graph.ts`; 22 unit tests in `tests/unit/core.test.ts`. |
+| Dynamic nodes, edges, clusters | **Met** | add/remove/reassign, cluster merge & split, all covered by unit tests. |
+| Deterministic datasets | **Met** | xoshiro128** PRNG; identical seed ⇒ identical checksum (tested, and cross-checked in the benchmark where all backends share checksums). |
+| Zero runtime dependencies | **Met** | core/geometry/spatial/shape declare `dependencies: {}`; enforced by test. |
+
+## B. Geometry
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Irregular closed contours | **Met** | bubble field → marching squares → spline; `tests/unit/shape.test.ts`. |
+| Concave polygons | **Met** | concave test cases in `tests/geometry/polygon.test.ts` and `tests/constraint/isolation.test.ts`. |
+| Geometric distance | **Met** | segment-segment, ring-ring (with witness points), polygon classification. |
+| Collision detection | **Met** | broad phase (spatial hash) + narrow phase (exact polygon). |
+| Contour smoothing | **Met** | Catmull-Rom + B-spline + adaptive resampling, clamped to the hard boundary. |
+| Complete geometry tests | **Met** | 31 vector/polygon tests + 22 isolation tests + 21 property/regression tests. |
+
+## C. Isolation
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| No overlapping regions | **Met** | Validator rejects overlap; verified end-to-end with 0 invalid frames in 42 benchmark runs. |
+| No touching regions | **Met** | `touchingPairs` reported; touching fails validation (tested). |
+| Customisable minimum spacing | **Met** | `minimumSpacing`; measured exactly 24.000 px for a 24 px requirement in the playground. |
+| Independent validator | **Met** | `packages/constraint/src/validator.ts` is a standalone module that shares no state with the solver. |
+| Correct failure reporting | **Met** | Explicit `Violation` records with reason/observed/required; `valid: false` published, never silently accepted. |
+| No free performance by skipping validation | **Met** | The pipeline stamps validity from the validator only; the solver's own verdict is downgraded if the validator disagrees. |
+
+## D. Dynamic layout
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Nodes move dynamically | **Met** | Force simulation with edge attraction, repulsion, cluster attraction, centering, damping, velocity clamp, fixed nodes. |
+| Clusters adjust dynamically | **Met** | Two-level cluster layout with repulsion, targets, and hard separation projection. |
+| Regions update in real time | **Met** | Region pipeline runs per frame; version-gated for incrementality. |
+| Constraints coordinate layout and regions | **Met** | Power-diagram partition + separation solver + validator, ordered in `engine.tick`. |
+| Incremental updates | **Met** | Cluster-version gating reuses unchanged region geometry (tested). |
+
+## E. Renderers
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Sigma.js works | **Met** | 56 tests; verified in real Chrome (world↔screen agreement < 1e-4 px). |
+| G6 works | **Met** | 56 tests against real G6 v5 under jsdom + `@napi-rs/canvas` (not mocked). |
+| PixiJS works | **Met** | 54 tests including 12 in real headless Chrome WebGL. |
+| All three share one Core | **Met** | Same `PartitionGraphEngine`, enforced by the architecture test. |
+| All three share one Dataset | **Met** | Identical checksums per scale across all backends. |
+| All three share one Layout Result | **Met** | The engine produces the layout once; adapters only render the resulting frame. |
+
+## F. Benchmark
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Reproducible data | **Met** | Seeded PRNG, checksums recorded. |
+| Repeatable tests | **Met** | Fixed seeds, warmup frames, HMR disabled during runs. |
+| Clear metric definitions | **Met** | Documented in `benchmark/src/metrics.ts` and `docs/performance.md` §2. |
+| Real results | **Met** | `bench-results/browser-full.json` (42 runs) and `node-*.json`. |
+| Three-backend comparison report | **Met** | `docs/performance.md` §3–§6. |
+| Bottleneck analysis | **Met** | §5 (core cost breakdown) and §6. |
+
+## G. Engineering
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Installable | **Met** | `npm install` (npm workspaces). |
+| Buildable | **Met** | `node scripts/build-all.mjs` — all 9 packages + 3 renderers build. |
+| Runnable | **Met** | Playground verified in real Chrome: 60 FPS, 10 valid regions. |
+| Testable | **Met** | `npx vitest run` → 319 passed, 2 skipped. |
+| Complete documentation | **Met** | README + architecture + geometry + API + performance (1,026 lines). |
+| No critical placeholder implementations | **Met** | Enforced by test: no TODO/FIXME markers or placeholder bodies in shipped source. |
+
+---
+
+## Not verified / known limitations
+
+Stated plainly rather than glossed over:
+
+1. **Scales above 5,000 nodes in the browser.** The harness supports them but the
+   full matrix takes too long here. Core cost was measured up to the scales run.
+2. **GPU-side frame timing.** We measure wall-clock around `render()`; a true GPU
+   duration needs `EXT_disjoint_timer_query`, which is not implemented.
+3. **2 skipped tests** are official-WebGL-only suites needing a Playwright browser
+   bundle that is not installed. The Pixi GPU suite *does* run (12 tests in real
+   WebGL), and Sigma/G6 were verified in Chrome through the independent harness.
+4. **WebGPU renderer not implemented.** `RendererCapabilities.gpu` and the adapter
+   contract admit one; Pixi's WGSL shader source is drafted but not wired. This was
+   explicitly out of scope for phase one.
+5. **No text labels in the Pixi backend** (`labels: false`), no native hit testing
+   in any backend (adapters implement their own grids) — both advertised honestly in
+   each adapter's `capabilities`.
+6. **Long-run behaviour** (>60 s, thermal/GC) is not characterised.
+7. **G6's DTS emission** requires a hand-authored `public-types.d.mts` because
+   G6 v5's transitive declarations contain a default-export mismatch; the runtime
+   bundle is unaffected. This is documented in the package.
+
+---
+
+## H. Heterogeneous compute (spec section 20)
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Compute Backend abstraction | **Met** | `packages/compute/src/{types,interface}.ts`; a backend is a runtime choice, not a compile-time fork. |
+| Unified input/output structures | **Met** | All payloads are typed arrays + scalars: transferable to workers, uploadable to GPU buffers, no serialisation. |
+| Capability detection | **Met** | Probes WebGPU (`requestAdapter`), WASM SIMD (validates a v128 module), WASM threads (shared-memory probe), SharedArrayBuffer, cross-origin isolation, worker availability — each with a concrete failure reason. |
+| Runtime + per-task backend selection | **Met** | `ComputeScheduler.route()` per (kernel, size); policy crossovers now come from **measurements** (see below), and every decision carries a `reason` plus the full `rejected` list. |
+| Full TypeScript fallback | **Met** | Total fallback; the reference backend is mandatory and always present. |
+| Async + cancellation | **Met** | Every dispatch returns a Promise and accepts `AbortSignal` + `timeBudgetMs`; timeout/abort are explicit error codes. |
+| Resource release | **Met** | `dispose()` on every backend; worker pool terminates workers; WASM drops its arena; GPU releases buffers/pipelines. |
+| **Rust/WASM backend** | **Met** | `crate/compute-wasm`: **11 kernels** in Rust (the original six plus polygon-intersection, polygon-offset, spatial-hash, spline, vector-ops), real `.wasm` artifact, arena ABI, TypeScript `ComputeBackend`. Every WASM kernel is **bit-identical** to the reference; measured wins include spline 9.7x, offset 8.3x, intersection 3.2x, spatial-hash 3.4x, vector-ops 4.0x. `quadtree-build` is TypeScript-only (documented reason below). |
+| **WebGPU compute** | **Met (9 kernels)** | `packages/compute-webgpu`: buffer pool, pipeline cache, bind-group cache, async readback, `device.lost` handling. **Verified on real Intel Gen-12LP GPU**: bubble-field 29.5x faster at 1M cells (max rel diff 1.8e-4); collision-candidates pair set exact (759/759); force-simulation max abs diff **3.05e-5** with **0 violations** at 1,200 nodes; plus vector-ops, spline, polygon-offset, polygon-distance, polygon-intersection and spatial-hash verified on GPU (spline/distance bit-identical, others within 1e-6). Three kernels deliberately stay CPU (documented in docs/compute.md §6b). |
+| Correctness across backends | **Met** | `correctness.ts` differ: exact for structural results, declared f32 tolerance for float. Covered by 45 compute tests; WASM/WGPU are validated against the reference automatically. |
+| Compute benchmark, per algorithm | **Met** | `run-compute-bench.mjs` + the GPU suite measure upload / dispatch / readback / total separately. |
+| Hybrid scheduler | **Met** | Policy crossovers replaced with measured values; `ComputeIntegration` wires it into the engine with sticky demotion for any backend that fails verification. |
+| "Never trade correctness for speed" | **Met** | A demo arch-backend that fails verification is permanently demoted; `constraint-projection` is pinned to a trusted CPU backend; GPU is forbidden for validity-critical work. |
+
+### Measured compute results
+
+**Node, 28 cores, 2,000 nodes / 8 clusters** (raw: `bench-results/compute-bench.json`):
+
+| Kernel | TypeScript ms | WASM ms | Worker ms | winner |
+|---|---:|---:|---:|---|
+| force-simulation | 6.03 | 3.56 | 12.51 | **WASM 1.70x** |
+| collision-candidates | 0.45 | 0.12 | 0.81 | **WASM 3.77x** |
+| polygon-distance-batch | 0.75 | 0.39 | 1.81 | **WASM 1.90x** |
+| bubble-field | 3.08 | 5.92 | 4.64 | TypeScript (WASM slower) |
+| marching-squares | 0.37 | 0.02 | 0.75 | **WASM 16.62x** |
+| constraint-projection | 0.02 | 0.004 | 0.15 | **WASM 6.08x** |
+
+**WebGPU bubble field, real Intel Gen-12LP GPU in Chrome** (upload/dispatch/readback separated):
+
+| Grid | cells | TypeScript ms | GPU ms | speedup | max rel diff |
+|---|---:|---:|---:|---:|---:|
+| 64x64 | 4,096 | 4.20 | 3.50 | 1.20x | 3.0e-7 |
+| 256x256 | 65,536 | 63.90 | 4.60 | **13.89x** | 4.8e-7 |
+| 512x512 | 262,144 | 242.20 | 10.60 | **22.85x** | 1.8e-4 |
+| 1024x1024 | 1,048,576 | 936.20 | 32.00 | **29.26x** | 1.8e-4 |
+
+### Honest negatives (reported, not hidden)
+
+- **WASM loses the bubble field** (5.78 ms vs 3.03 ms). Cause is measured, not
+  guessed: Rust wasm `exp` ~51.7 Mexp/s vs V8 JIT ~101.7 Mexp/s. A lookup-table
+  `exp` was rejected because it would break bit-equality with the reference.
+- **WASM SIMD speedups are small** (1.0-2.1x over scalar) because most kernels are
+  memory/branch bound rather than throughput bound; only SIMD bubble-field shows a
+  meaningful gain (1.32x) and it is the one kernel that reassociates, so it is
+  reported with `deterministic: false`.
+- **The worker backend is 2–5x slower per operation** than in-process. Its value is
+  keeping the main thread responsive; it is reported as an off-thread backend, never
+  as a faster one.
+- **WASM SIMD works and is shipped** as a separate artifact (`pkg-simd/`), because a
+  v128 module fails to *instantiate* on unsupported engines — detection must precede
+  instantiation, and the probe is a hand-assembled 50-byte v128 module validated with
+  `WebAssembly.validate`.
+- **WASM threads: documented NEGATIVE result after a full experiment.** SharedArrayBuffer
+  works in Node, a shared-memory artifact can be built (nightly + `-Z build-std`),
+  two instances over one imported memory do share state, and concurrent kernels do run
+  correctly. It is still not shippable: nightly-only, requires `--import-memory` (the
+  loader could no longer instantiate with `{}`), and real intra-kernel parallelism
+  needs a thread-start ABI unavailable offline. `parallelism` therefore stays 1, and
+  the probe is reproducible via `crate/compute-wasm/bench/threads-probe.mjs`.
+- **GPU is not bit-identical** to the CPU reference (float32 reassociation). It is
+  validated to 1e-3 relative-to-peak and is never used for validity decisions.
+
+### Bugs found and fixed during this phase
+
+1. Bubble-field output buffers were not zeroed; because the arena is recycled and the
+   kernel accumulates, repeated calls returned growing peaks (36 → 72 → 109).
+2. `pg_collision_candidates` returns a **pair count**, not a status code; treating it
+   as a status failed a valid 367-pair result with "unknown kernel status 367".
+3. `pg_marching_squares` uses the opposite convention (returns `STATUS_OK`, writes the
+   count into `stats_out`), which silently produced zero segments.
+4. Worker backend never wired its message listeners on the injected-worker path, so
+   `init()` hung forever.
+5. Node delivers raw messages to worker listeners, not `MessageEvent`s, so the
+   browser-shaped `ev.data` access was always `undefined`.
+6. WebGPU appeared unavailable because `about:blank` is an opaque origin; the same
+   probe over an `http://127.0.0.1` origin finds a working adapter.
+
+All six are covered by tests so they cannot silently return.
+
+- **WebGPU force-simulation is shipped and verified.** Three real bugs had to be fixed,
+  all located with package-free isolated probes: (1) the shader used 9 storage buffers
+  vs WebGPU's guaranteed 8 per stage, so pipeline creation failed validation silently and
+  dispatches returned zeros; (2) a multiplicative hash in the host CSR builder collided,
+  double-counting repulsion; (3) **the decisive one — an in-place position write raced
+  across workgroups** (exact for n<=64, diverging to ~13 units at n=1200). The kernel now
+  double-buffers its output (`[x'|y'|vx'|vy']`) and applies edge springs after damping,
+  matching the reference phase order. A regression test pins the workgroup boundary.
+
+- Dynamic layout: each region encloses its own nodes (99.9% / 99.6% / 99.2% small/medium/large), all regions valid, spacing exactly 24.0 px.

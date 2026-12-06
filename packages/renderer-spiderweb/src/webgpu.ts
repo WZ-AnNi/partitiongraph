@@ -1,0 +1,515 @@
+/**
+ * WebGPU backend for the spiderweb renderer.
+ *
+ * Specialised to PartitionGraph on purpose: it assumes exactly four kinds of
+ * primitive (SDF node instances, two segment batches, one triangle batch) and does
+ * them in five draw calls. No general scene graph, no sprites, no paths.
+ *
+ * The COMPUTE pipeline is load-bearing, not decorative: it takes the raw node array
+ * (x, y, radius, colour) and produces the render instance buffer, transforming each
+ * node to clip space and zeroing the radius of nodes outside the viewport. So the
+ * CPU uploads raw world data once and never transforms a coordinate or culls a node.
+ */
+
+const RENDER_WGSL = `
+struct Uniforms {
+  clip: vec4<f32>,   // sx, sy, tx, ty  (world -> clip)
+  size: vec2<f32>,   // CSS pixels
+  zoom: f32,
+  _pad: f32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+fn quadCorner(i: u32) -> vec2<f32> {
+  switch i {
+    case 0u: { return vec2<f32>(-1.0, -1.0); }
+    case 1u: { return vec2<f32>( 1.0, -1.0); }
+    case 2u: { return vec2<f32>( 1.0,  1.0); }
+    case 3u: { return vec2<f32>(-1.0, -1.0); }
+    case 4u: { return vec2<f32>( 1.0,  1.0); }
+    default: { return vec2<f32>(-1.0,  1.0); }
+  }
+}
+
+fn toClip(p: vec2<f32>) -> vec2<f32> {
+  return vec2<f32>(p.x * u.clip.x + u.clip.z, p.y * u.clip.y + u.clip.w);
+}
+
+struct NOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vsNode(@builtin(vertex_index) vi: u32, @location(0) p: vec3<f32>, @location(1) packed: u32) -> NOut {
+  var o: NOut;
+  if (p.z <= 0.0) {          // culled by the compute pass
+    o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    o.uv = vec2<f32>(0.0, 0.0);
+    o.color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    return o;
+  }
+  let c = quadCorner(vi);
+  let rPx = max(1.5, p.z * u.zoom);
+  let off = vec2<f32>(c.x * rPx * 2.0 / u.size.x, c.y * rPx * -2.0 / u.size.y);
+  o.pos = vec4<f32>(toClip(p.xy) + off, 0.0, 1.0);
+  o.uv = c;
+  o.color = unpack4x8unorm(packed);
+  return o;
+}
+
+@fragment
+fn fsNode(ino: NOut) -> @location(0) vec4<f32> {
+  let d = length(ino.uv);
+  let fw = max(fwidth(d), 1e-5);
+  let a = 1.0 - smoothstep(1.0 - fw, 1.0, d);
+  if (a <= 0.0) { discard; }
+  return vec4<f32>(ino.color.rgb, ino.color.a * a);
+}
+
+struct SOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) side: f32,
+  @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vsSeg(@builtin(vertex_index) vi: u32, @location(0) seg: vec4<f32>, @location(1) halfPx: f32, @location(2) packed: u32) -> SOut {
+  let a = seg.xy;
+  let b = seg.zw;
+  var dir = b - a;
+  var len = length(dir);
+  if (len < 1e-6) { dir = vec2<f32>(1.0, 0.0); len = 1.0; }
+  dir = dir / len;
+  let nrm = vec2<f32>(-dir.y, dir.x);
+  let hw = halfPx / max(u.zoom, 1e-6);
+  let ext = dir * hw;
+  let c = quadCorner(vi);
+  let t = (c.x + 1.0) * 0.5;
+  let p = mix(a - ext, b + ext, t) + nrm * (c.y * hw);
+  var o: SOut;
+  o.pos = vec4<f32>(toClip(p), 0.0, 1.0);
+  o.side = c.y;
+  o.color = unpack4x8unorm(packed);
+  return o;
+}
+
+@fragment
+fn fsSeg(ino: SOut) -> @location(0) vec4<f32> {
+  let fw = max(fwidth(ino.side), 1e-5);
+  let a = 1.0 - smoothstep(1.0 - fw, 1.0, abs(ino.side));
+  if (a <= 0.0) { discard; }
+  return vec4<f32>(ino.color.rgb, ino.color.a * a);
+}
+
+struct FOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vsFill(@location(0) p: vec2<f32>, @location(1) packed: u32) -> FOut {
+  var o: FOut;
+  o.pos = vec4<f32>(toClip(p), 0.0, 1.0);
+  o.color = unpack4x8unorm(packed);
+  return o;
+}
+
+@fragment
+fn fsFill(ino: FOut) -> @location(0) vec4<f32> {
+  return ino.color;
+}
+`;
+
+const COMPUTE_WGSL = `
+struct CParams {
+  n: u32,
+  sx: f32,
+  sy: f32,
+  tx: f32,
+  ty: f32,
+  _p0: u32,
+  _p1: u32,
+  _p2: u32,
+};
+@group(0) @binding(0) var<uniform> cp: CParams;
+@group(0) @binding(1) var<storage, read> raw: array<u32>;
+@group(0) @binding(2) var<storage, read_write> inst: array<u32>;
+
+// One invocation per node: transform to clip space and cull off-screen nodes by
+// zeroing their radius (the vertex shader then emits a degenerate triangle).
+@compute @workgroup_size(64)
+fn prep(@builtin(global_invocation_id) g: vec3<u32>) {
+  if (g.x >= cp.n) { return; }
+  let base = g.x * 4u;
+  let x = bitcast<f32>(raw[base]);
+  let y = bitcast<f32>(raw[base + 1u]);
+  let r = bitcast<f32>(raw[base + 2u]);
+  let col = raw[base + 3u];
+  let cx = x * cp.sx + cp.tx;
+  let cy = y * cp.sy + cp.ty;
+  var rr = r;
+  if (cx < -1.3 || cx > 1.3 || cy < -1.3 || cy > 1.3) { rr = 0.0; }
+  inst[base] = bitcast<u32>(x);
+  inst[base + 1u] = bitcast<u32>(y);
+  inst[base + 2u] = bitcast<u32>(rr);
+  inst[base + 3u] = col;
+}
+`;
+
+export interface UniformData {
+  readonly clip: readonly [number, number, number, number];
+  readonly size: readonly [number, number];
+  readonly zoom: number;
+}
+
+export interface SceneLike {
+  readonly nodeCount: number;
+  readonly nodeXyr: Float32Array;
+  readonly nodeColor: Uint32Array;
+  readonly edgeCount: number;
+  readonly edgeSeg: Float32Array;
+  readonly edgeColor: Uint32Array;
+  readonly fillVertexCount: number;
+  readonly fillXy: Float32Array;
+  readonly fillColor: Uint32Array;
+  readonly strokeCount: number;
+  readonly strokeSeg: Float32Array;
+  readonly strokeColor: Uint32Array;
+  readonly hardCount: number;
+  readonly hardSeg: Float32Array;
+  readonly hardColor: Uint32Array;
+}
+
+interface Slot {
+  buffer: GPUBuffer;
+  capacity: number;
+  /** Monotonic identity; changes whenever the buffer is replaced. */
+  generation: number;
+}
+
+const U_UNIFORM = 0x40 | 0x08;
+const U_INSTANCE = 0x80 | 0x20 | 0x08;
+const U_RAW = 0x80 | 0x08;
+
+export class WebGpuBackend {
+  readonly kind = "webgpu" as const;
+  private readonly device: GPUDevice;
+  private readonly context: GPUCanvasContext;
+  private readonly canvas: HTMLCanvasElement;
+
+  private readonly uniformBuffer: GPUBuffer;
+  private readonly uniformScratch = new Float32Array(8);
+  private readonly cullParams: GPUBuffer;
+  private readonly cullScratch = new Float32Array(8);
+
+  private readonly nodePipeline: GPURenderPipeline;
+  private readonly segPipeline: GPURenderPipeline;
+  private readonly fillPipeline: GPURenderPipeline;
+  private readonly prepPipeline: GPUComputePipeline;
+
+  private readonly nodeBind: GPUBindGroup;
+  private readonly segBind: GPUBindGroup;
+  private readonly fillBind: GPUBindGroup;
+  private prepBind: GPUBindGroup | null = null;
+  private prepBindKey = "";
+
+  private readonly slots = new Map<string, Slot>();
+  /** Replaced buffers: destroyed only at teardown, never while a submit may use them. */
+  private readonly retired: GPUBuffer[] = [];
+  private nextGeneration = 1;
+  private readonly stages = new Map<string, Float32Array<ArrayBuffer>>();
+  private width = 800;
+  private height = 600;
+  private drawCalls = 0;
+
+  private constructor(device: GPUDevice, context: GPUCanvasContext, format: GPUTextureFormat, canvas: HTMLCanvasElement) {
+    this.device = device;
+    this.context = context;
+    this.canvas = canvas;
+    this.uniformBuffer = device.createBuffer({ size: 32, usage: U_UNIFORM });
+    this.cullParams = device.createBuffer({ size: 32, usage: U_UNIFORM });
+
+    const module = device.createShaderModule({ label: "spiderweb", code: RENDER_WGSL });
+    const blend: GPUBlendState = {
+      color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+      alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+    };
+    const target: GPUColorTargetState = { format, blend };
+
+    const nodeInstances: GPUVertexBufferLayout = {
+      arrayStride: 16,
+      stepMode: "instance",
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: "float32x3" },
+        { shaderLocation: 1, offset: 12, format: "uint32" },
+      ],
+    };
+    const segInstances: GPUVertexBufferLayout = {
+      arrayStride: 32,
+      stepMode: "instance",
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: "float32x4" },
+        { shaderLocation: 1, offset: 16, format: "float32" },
+        { shaderLocation: 2, offset: 20, format: "uint32" },
+      ],
+    };
+    const fillVertices: GPUVertexBufferLayout = {
+      arrayStride: 12,
+      stepMode: "vertex",
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: "float32x2" },
+        { shaderLocation: 1, offset: 8, format: "uint32" },
+      ],
+    };
+
+    this.nodePipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vsNode", buffers: [nodeInstances] },
+      fragment: { module, entryPoint: "fsNode", targets: [target] },
+      primitive: { topology: "triangle-list" },
+    });
+    this.segPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vsSeg", buffers: [segInstances] },
+      fragment: { module, entryPoint: "fsSeg", targets: [target] },
+      primitive: { topology: "triangle-list" },
+    });
+    this.fillPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vsFill", buffers: [fillVertices] },
+      fragment: { module, entryPoint: "fsFill", targets: [target] },
+      primitive: { topology: "triangle-list" },
+    });
+    this.prepPipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: {
+        module: device.createShaderModule({ label: "spiderweb-prep", code: COMPUTE_WGSL }),
+        entryPoint: "prep",
+      },
+    });
+
+    // Each "auto" pipeline gets its OWN bind-group layout, so one bind group cannot be
+    // shared across them (that is a silent validation failure). Create one per pipeline.
+    const uniformEntry = [{ binding: 0, resource: { buffer: this.uniformBuffer } }];
+    this.nodeBind = device.createBindGroup({ layout: this.nodePipeline.getBindGroupLayout(0), entries: uniformEntry });
+    this.segBind = device.createBindGroup({ layout: this.segPipeline.getBindGroupLayout(0), entries: uniformEntry });
+    this.fillBind = device.createBindGroup({ layout: this.fillPipeline.getBindGroupLayout(0), entries: uniformEntry });
+  }
+
+  static async create(canvas: HTMLCanvasElement, width: number, height: number, dpr: number): Promise<WebGpuBackend> {
+    const gpu = (navigator as unknown as { gpu?: GPU }).gpu;
+    if (!gpu) throw new Error("navigator.gpu is unavailable");
+    const adapter = await gpu.requestAdapter();
+    if (!adapter) throw new Error("no WebGPU adapter available");
+    const device = await adapter.requestDevice();
+    const context = canvas.getContext("webgpu") as GPUCanvasContext | null;
+    if (!context) throw new Error('canvas.getContext("webgpu") returned null');
+    const format = gpu.getPreferredCanvasFormat();
+    context.configure({ device, format, alphaMode: "opaque" });
+    const backend = new WebGpuBackend(device, context, format, canvas);
+    backend.resize(width, height, dpr);
+    return backend;
+  }
+
+  get lastDrawCalls(): number {
+    return this.drawCalls;
+  }
+
+  resize(width: number, height: number, dpr: number): void {
+    this.width = Math.max(1, Math.floor(width));
+    this.height = Math.max(1, Math.floor(height));
+    this.canvas.width = Math.max(1, Math.floor(this.width * dpr));
+    this.canvas.height = Math.max(1, Math.floor(this.height * dpr));
+    this.canvas.style.width = this.width + "px";
+    this.canvas.style.height = this.height + "px";
+  }
+
+  private slot(name: string, bytes: number, usage: number): Slot {
+    const have = this.slots.get(name);
+    if (have && have.capacity >= bytes) return have;
+    // Never destroy here: a previously submitted command buffer, or a cached bind
+    // group from the last frame, may still reference the old buffer ("used in submit
+    // while destroyed"). Retire it and reclaim at teardown; growth is geometric, so
+    // the retained total stays below 2x the live size.
+    if (have) this.retired.push(have.buffer);
+    let capacity = Math.max(256, have ? have.capacity : 256);
+    while (capacity < bytes) capacity *= 2;
+    const buffer = this.device.createBuffer({ size: capacity, usage, label: "spiderweb:" + name });
+    const slot: Slot = { buffer, capacity, generation: this.nextGeneration++ };
+    this.slots.set(name, slot);
+    return slot;
+  }
+
+  private stage(name: string, floats: number): Float32Array<ArrayBuffer> {
+    const have = this.stages.get(name);
+    if (have && have.length >= floats) return have;
+    let size = Math.max(256, have ? have.length : 256);
+    while (size < floats) size *= 2;
+    const arr: Float32Array<ArrayBuffer> = new Float32Array(size);
+    this.stages.set(name, arr);
+    return arr;
+  }
+
+  draw(scene: SceneLike, background: readonly [number, number, number, number], uniforms: UniformData): void {
+    const u = this.uniformScratch;
+    u[0] = uniforms.clip[0];
+    u[1] = uniforms.clip[1];
+    u[2] = uniforms.clip[2];
+    u[3] = uniforms.clip[3];
+    u[4] = uniforms.size[0];
+    u[5] = uniforms.size[1];
+    u[6] = uniforms.zoom;
+    u[7] = 0;
+    this.device.queue.writeBuffer(this.uniformBuffer, 0, u);
+
+    // ---- upload raw world data (one buffer per primitive kind) ----
+    const n = scene.nodeCount;
+    const raw = this.stage("raw", n * 4);
+    const rawU = new Uint32Array(raw.buffer);
+    for (let i = 0; i < n; i++) {
+      raw[i * 4] = scene.nodeXyr[i * 3];
+      raw[i * 4 + 1] = scene.nodeXyr[i * 3 + 1];
+      raw[i * 4 + 2] = scene.nodeXyr[i * 3 + 2];
+      rawU[i * 4 + 3] = scene.nodeColor[i];
+    }
+    const rawSlot = this.slot("raw", Math.max(16, n * 16), U_RAW);
+    if (n > 0) {
+      // Exact-length view: pass the WHOLE view so the write size equals its byte length
+      // (this Chrome build rejects the explicit size overload).
+      this.device.queue.writeBuffer(rawSlot.buffer, 0, raw.subarray(0, n * 4));
+    }
+    const instSlot = this.slot("inst", Math.max(16, n * 16), U_INSTANCE);
+
+    const seg = this.stage("seg", Math.max(scene.edgeCount, scene.strokeCount, scene.hardCount) * 8);
+    const segU = new Uint32Array(seg.buffer);
+    const writeSeg = (count: number, data: Float32Array, color: Uint32Array, name: string): Slot => {
+      const slot = this.slot(name, Math.max(16, count * 32), U_INSTANCE);
+      for (let i = 0; i < count; i++) {
+        const b = i * 8;
+        seg[b] = data[i * 5];
+        seg[b + 1] = data[i * 5 + 1];
+        seg[b + 2] = data[i * 5 + 2];
+        seg[b + 3] = data[i * 5 + 3];
+        seg[b + 4] = data[i * 5 + 4];
+        segU[b + 5] = color[i];
+      }
+      if (count > 0) this.device.queue.writeBuffer(slot.buffer, 0, seg.subarray(0, count * 8));
+      return slot;
+    };
+    const edgeSlot = writeSeg(scene.edgeCount, scene.edgeSeg, scene.edgeColor, "edges");
+    const strokeSlot = writeSeg(scene.strokeCount, scene.strokeSeg, scene.strokeColor, "strokes");
+    const hardSlot = writeSeg(scene.hardCount, scene.hardSeg, scene.hardColor, "hard");
+
+    const fv = scene.fillVertexCount;
+    const fillSlot = this.slot("fills", Math.max(16, fv * 12), U_INSTANCE);
+    if (fv > 0) {
+      const fill = this.stage("fill", fv * 3);
+      const fillU = new Uint32Array(fill.buffer);
+      for (let i = 0; i < fv; i++) {
+        fill[i * 3] = scene.fillXy[i * 2];
+        fill[i * 3 + 1] = scene.fillXy[i * 2 + 1];
+        fillU[i * 3 + 2] = scene.fillColor[i];
+      }
+      this.device.queue.writeBuffer(fillSlot.buffer, 0, fill.subarray(0, fv * 3));
+    }
+
+    // ---- compute pass: transform + cull nodes on the GPU ----
+    const cp = this.cullScratch;
+    const cpU = new Uint32Array(cp.buffer);
+    cpU[0] = n;
+    cp[1] = uniforms.clip[0];
+    cp[2] = uniforms.clip[1];
+    cp[3] = uniforms.clip[2];
+    cp[4] = uniforms.clip[3];
+    this.device.queue.writeBuffer(this.cullParams, 0, cp);
+    const key = rawSlot.generation + ":" + instSlot.generation;
+    if (!this.prepBind || this.prepBindKey !== key) {
+      this.prepBind = this.device.createBindGroup({
+        layout: this.prepPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.cullParams } },
+          { binding: 1, resource: { buffer: rawSlot.buffer } },
+          { binding: 2, resource: { buffer: instSlot.buffer } },
+        ],
+      });
+      this.prepBindKey = key;
+    }
+
+    const encoder = this.device.createCommandEncoder({ label: "spiderweb" });
+    if (n > 0) {
+      const pass = encoder.beginComputePass({ label: "spiderweb-prep" });
+      pass.setPipeline(this.prepPipeline);
+      pass.setBindGroup(0, this.prepBind);
+      pass.dispatchWorkgroups(Math.ceil(n / 64), 1, 1);
+      pass.end();
+    }
+
+    const view = this.context.getCurrentTexture().createView();
+    const render = encoder.beginRenderPass({
+      colorAttachments: [{
+        view,
+        clearValue: { r: background[0], g: background[1], b: background[2], a: background[3] },
+        loadOp: "clear",
+        storeOp: "store",
+      }],
+    });
+    let draws = 0;
+    if (fv > 0) {
+      render.setPipeline(this.fillPipeline);
+      render.setBindGroup(0, this.fillBind);
+      render.setVertexBuffer(0, fillSlot.buffer);
+      render.draw(fv);
+      draws++;
+    }
+    if (scene.strokeCount > 0) {
+      render.setPipeline(this.segPipeline);
+      render.setBindGroup(0, this.segBind);
+      render.setVertexBuffer(0, strokeSlot.buffer);
+      render.draw(6, scene.strokeCount);
+      draws++;
+    }
+    if (scene.edgeCount > 0) {
+      render.setPipeline(this.segPipeline);
+      render.setBindGroup(0, this.segBind);
+      render.setVertexBuffer(0, edgeSlot.buffer);
+      render.draw(6, scene.edgeCount);
+      draws++;
+    }
+    if (n > 0) {
+      render.setPipeline(this.nodePipeline);
+      render.setBindGroup(0, this.nodeBind);
+      render.setVertexBuffer(0, instSlot.buffer);
+      render.draw(6, n);
+      draws++;
+    }
+    if (scene.hardCount > 0) {
+      render.setPipeline(this.segPipeline);
+      render.setBindGroup(0, this.segBind);
+      render.setVertexBuffer(0, hardSlot.buffer);
+      render.draw(6, scene.hardCount);
+      draws++;
+    }
+    render.end();
+    this.device.queue.submit([encoder.finish()]);
+    this.drawCalls = draws;
+  }
+
+  destroy(): void {
+    for (const slot of this.slots.values()) slot.buffer.destroy();
+    this.slots.clear();
+    for (const buf of this.retired) {
+      if (!buf) continue;
+      try {
+        buf.destroy();
+      } catch {
+        // already gone
+      }
+    }
+    this.retired.length = 0;
+    this.stages.clear();
+    // Wait for queued work before dropping the device, so nothing is torn down mid-submit.
+    void this.device.queue.onSubmittedWorkDone().finally(() => this.device.destroy());
+  }
+}

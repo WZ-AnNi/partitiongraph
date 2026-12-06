@@ -1,0 +1,16 @@
+node_modules
+dist
+coverage
+.npmcache
+*.local
+.tmp
+bench-results/*.json
+bench-results/*.html
+!bench-results/.gitkeep
+playground-dist
+dist-browser
+benchmark/backends
+
+# wasm-pack output (rebuild with: node build.mjs)
+crate/compute-wasm/pkg
+packages/renderer-spiderweb/.browser-test

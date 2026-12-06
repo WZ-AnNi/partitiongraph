@@ -1,0 +1,73 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": [
+      "node",
+      "@webgpu/types"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@partitiongraph/core": [
+        "./packages/core/src/index.ts"
+      ],
+      "@partitiongraph/geometry": [
+        "./packages/geometry/src/index.ts"
+      ],
+      "@partitiongraph/spatial": [
+        "./packages/spatial/src/index.ts"
+      ],
+      "@partitiongraph/shape": [
+        "./packages/shape/src/index.ts"
+      ],
+      "@partitiongraph/constraint": [
+        "./packages/constraint/src/index.ts"
+      ],
+      "@partitiongraph/layout": [
+        "./packages/layout/src/index.ts"
+      ],
+      "@partitiongraph/engine": [
+        "./packages/engine/src/index.ts"
+      ],
+      "@partitiongraph/renderer": [
+        "./packages/renderer/src/index.ts"
+      ],
+      "@partitiongraph/benchmark": [
+        "./benchmark/src/index.ts"
+      ],
+      "@partitiongraph/playground": [
+        "./playground/src/index.ts"
+      ],
+      "@partitiongraph/compute": [
+        "./packages/compute/src/index.ts"
+      ],
+      "@partitiongraph/compute-webgpu": [
+        "./packages/compute-webgpu/src/index.ts"
+      ],
+      "@partitiongraph/compute-wasm": [
+        "./crate/compute-wasm/src/index.ts"
+      ],
+      "@partitiongraph/spiderweb": [
+        "./packages/renderer-spiderweb/src/index.ts"
+      ]
+    },
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable",
+      "WebWorker"
+    ]
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "benchmark/src/**/*.ts",
+    "playground/src/**/*.ts",
+    "crate/compute-wasm/src/**/*.ts",
+    "tests/**/*.ts",
+    "scripts/**/*.ts"
+  ],
+  "exclude": [
+    "**/node_modules/**",
+    "**/dist/**"
+  ]
+}

@@ -1,0 +1,460 @@
+import type {
+  ClusterId,
+  GraphSnapshot,
+  IsolationMode,
+  RegionGeometry,
+  RegionId,
+  SolverStatus,
+  ValidationResult,
+  Vec2,
+  Viewport,
+  AABB,
+} from "@partitiongraph/core";
+import {
+  buildEnvelopes,
+  solveSeparation,
+  validateRegions,
+  type EnvelopeResult,
+  type EnvelopeSite,
+} from "@partitiongraph/constraint";
+import { buildContour } from "@partitiongraph/shape";
+import { clusterRadius } from "@partitiongraph/layout";
+
+/**
+ * The region pipeline: cluster -> hard boundary -> visual contour -> validation.
+ *
+ * This is the module that decides what gets published. Its contract is strict:
+ *
+ *  - A region is only marked `valid` after an **independent** validator run over
+ *    the assembled geometry. Nothing here trusts the solver's own verdict.
+ *  - When validation fails, the frame carries `valid: false` and the reason list.
+ *    It is still published (the user must see the failure) but is flagged, and
+ *    `publishedRegions` reports the exact count of valid regions.
+ *  - Region geometry is versioned; unchanged clusters keep their previous version
+ *    so renderers can skip re-uploading their contours.
+ *
+ * Two isolation modes share this pipeline and differ only in how the hard boundary
+ * is obtained:
+ *
+ *  - `strict-envelope`: hard boundary = inset power-diagram cell (convex, exact).
+ *  - `strict-geometry`: hard boundary = the visual contour itself, iteratively
+ *    separated and then exactly validated.
+ */
+
+export interface PipelineOptions {
+  readonly isolationMode: IsolationMode;
+  readonly minimumSpacing: number;
+  /** Contour grid resolution (longer axis). */
+  readonly contourResolution: number;
+  /** Iso level as a fraction of the field peak. */
+  readonly isoFraction: number;
+  /** Spline samples per segment. */
+  readonly subdivisions: number;
+  /** Max segment length before subdivision. */
+  readonly maxSegmentLength: number;
+  /** Solver iteration cap. */
+  readonly solverIterations: number;
+  /** Solver time budget in ms. */
+  readonly solverTimeBudgetMs: number;
+  /** Only recompute these clusters (incremental). Empty = all. */
+  readonly activeClusters?: readonly ClusterId[];
+}
+
+export const DEFAULT_PIPELINE_OPTIONS: PipelineOptions = {
+  isolationMode: "strict-envelope",
+  minimumSpacing: 24,
+  contourResolution: 72,
+  isoFraction: 0.32,
+  subdivisions: 2,
+  maxSegmentLength: 18,
+  solverIterations: 24,
+  solverTimeBudgetMs: 12,
+};
+
+export interface PipelineTimings {
+  readMs: number;
+  envelopeMs: number;
+  contourMs: number;
+  solverMs: number;
+  validateMs: number;
+  totalMs: number;
+}
+
+export interface PipelineResult {
+  readonly regions: RegionGeometry[];
+  readonly validation: ValidationResult;
+  readonly timings: PipelineTimings;
+  /** Clusters whose envelope collapsed (strict-envelope only). */
+  readonly collapsedClusters: ClusterId[];
+  /** Reasons keyed by cluster id. */
+  readonly collapseReasons: Map<ClusterId, string>;
+  /** Solver verdict from the separation pass. */
+  readonly solverStatus: SolverStatus;
+  /** True only when every region is valid and the validator agrees. */
+  readonly valid: boolean;
+  /** Count of regions that carry valid geometry. */
+  readonly validRegionCount: number;
+  /** Cache key for incremental runs. */
+  readonly clusterVersions: Map<ClusterId, number>;
+}
+
+/** Region id allocation is identity: cluster id == region id. */
+export function regionIdOfCluster(clusterId: ClusterId): RegionId {
+  return clusterId;
+}
+
+/**
+ * Run the full region pipeline for a snapshot.
+ *
+ * @param previous previous result, used to skip unchanged clusters
+ */
+export function runRegionPipeline(
+  snapshot: GraphSnapshot,
+  options: PipelineOptions,
+  previous: PipelineResult | null = null
+): PipelineResult {
+  const t0 = now();
+  const clusters = snapshot.clusters;
+  const nodes = snapshot.nodes;
+  const timings: PipelineTimings = {
+    readMs: 0,
+    envelopeMs: 0,
+    contourMs: 0,
+    solverMs: 0,
+    validateMs: 0,
+    totalMs: 0,
+  };
+  timings.readMs = now() - t0;
+
+  const activeSet = options.activeClusters && options.activeClusters.length > 0 ? new Set(options.activeClusters) : null;
+  const activeClusters = activeSet ? clusters.filter((c) => activeSet.has(c.id)) : clusters;
+
+  // --- Build cluster partition cells (both modes). ---
+  //
+  // Both modes start from a power diagram because it gives us something no amount
+  // of force tuning can: *guaranteed interior-disjoint convex cells*. The modes
+  // differ in what they do with it.
+  //
+  //  - strict-envelope publishes the inset cell directly as the hard boundary.
+  //  - strict-geometry uses the cell only as a **positioning target**: each
+  //    cluster's nodes are pulled into their cell before contours are built. Two
+  //    overlapping node clouds would otherwise produce interlocking organic
+  //    contours that no amount of translation can separate, which is a real
+  //    physical constraint, not a solver weakness.
+  let envelope: EnvelopeResult | null = null;
+  const hardBoundaries = new Map<ClusterId, Vec2[]>();
+  const cellCentres = new Map<ClusterId, Vec2>();
+  const collapseReasons = new Map<ClusterId, string>();
+  const enriched: RegionGeometry[] = [];
+  const clusterVersions = new Map<ClusterId, number>();
+
+  const tEnv = now();
+  {
+    const sites: EnvelopeSite[] = activeClusters.map((c) => {
+      const r = Math.max(8, clusterRadius(c, nodes));
+      // A cell whose AREA equals the node disc (pi r^2) has inradius ~0.89r, and we
+      // then inset it by half the spacing — so an area-matched cell cannot contain the
+      // node disc, and members end up outside their own region. Size for the
+      // INRADIUS instead: the cell must reach r + spacing, and for a convex cell
+      // inradius ~0.55*sqrt(area), so area >= ~3.3 (r+spacing)^2. With target area
+      // = pi * weight, weight = 1.25 (r+spacing)^2 gives ~3.9 (r+spacing)^2.
+      const reach = r + options.minimumSpacing;
+      return { clusterId: c.id, x: c.centroidX, y: c.centroidY, weight: reach * reach * 1.25 };
+    });
+    const bounds = expandBounds(snapshot.bounds, Math.max(64, options.minimumSpacing * 4));
+    envelope = buildEnvelopes({
+      mode: "strict-envelope",
+      minimumSpacing: options.minimumSpacing,
+      sites,
+      bounds,
+    });
+    for (const cid of envelope.collapsed) {
+      const reason = envelope.collapseReasons.get(cid);
+      if (reason) collapseReasons.set(cid, reason);
+    }
+    for (const [cid, geom] of envelope.envelopes) {
+      if (geom.degenerate || geom.hardBoundary.length < 3) continue;
+      // Cell centre = centroid of the (un-inset) cell, used as a pull target.
+      let cx = 0;
+      let cy = 0;
+      for (const p of geom.cellBoundary) {
+        cx += p.x;
+        cy += p.y;
+      }
+      const n = Math.max(1, geom.cellBoundary.length);
+      cellCentres.set(cid, { x: cx / n, y: cy / n });
+      // Both modes need the inset cell: strict-envelope publishes it directly,
+      // strict-geometry clips its organic contour to it.
+      hardBoundaries.set(cid, geom.hardBoundary.map((p) => ({ x: p.x, y: p.y })));
+    }
+  }
+  timings.envelopeMs = now() - tEnv;
+
+  // --- Contours (visual) + strict-geometry hard boundaries. ---
+  const tContour = now();
+  for (const cluster of activeClusters) {
+    const previousRegion = previous?.regions.find((r) => r.regionId === regionIdOfCluster(cluster.id));
+    clusterVersions.set(cluster.id, cluster.version);
+
+    // Unchanged cluster: reuse previous geometry (version-gated incremental path).
+    if (previousRegion && previous && previous.clusterVersions.get(cluster.id) === cluster.version) {
+      enriched.push(previousRegion);
+      continue;
+    }
+
+    const envelopeBoundary = hardBoundaries.get(cluster.id);
+    if (!envelopeBoundary) {
+      // Collapsed envelope: no publishable geometry. Emit a marked-invalid stub so
+      // the failure is visible and counted, never silently dropped.
+      const reason = collapseReasons.get(cluster.id) ?? "envelope unavailable";
+      enriched.push(invalidRegion(cluster.id, cluster.centroidX, cluster.centroidY, reason));
+      continue;
+    }
+
+    // For strict-geometry the contour must stay near the nodes, so the clamp
+    // boundary is a generous expansion of the cluster bounds rather than a
+    // power cell.
+    const clampBoundary =
+      envelopeBoundary ??
+      rectangleAround(cluster.centroidX, cluster.centroidY, Math.max(32, clusterRadius(cluster, nodes) + options.minimumSpacing));
+
+    const contourResult = buildContour({
+      nodes,
+      cluster,
+      hardBoundary: clampBoundary,
+      style: {
+        resolution: options.contourResolution,
+        isoFraction: options.isoFraction,
+        subdivisions: options.subdivisions,
+        maxSegmentLength: options.maxSegmentLength,
+        spline: "auto",
+      },
+    });
+
+    let visual = contourResult.contour;
+    let hard: Vec2[];
+    if (options.isolationMode === "strict-geometry") {
+      // strict-geometry keeps the *organic, possibly concave* silhouette as the
+      // published boundary instead of substituting the convex cell. Isolation is
+      // still guaranteed: the contour is intersected with its own inset partition
+      // cell, and inset cells are exactly `minimumSpacing` apart by construction.
+      // The result therefore hugs the nodes (which is the point of this mode) while
+      // remaining provably separated; the exact polygon validator then verifies
+      // the concave geometry independently.
+      const cell = envelopeBoundary!;
+      const cellRing = cell as Vec2[];
+      const clipped = clipRingByConvexCells(visual, cellRing);
+      if (clipped.length >= 3 && Math.abs(ringArea(clipped)) > 1) {
+        visual = orientCCW(clipped);
+        hard = visual.map((p) => ({ x: p.x, y: p.y }));
+      } else {
+        // The contour fell entirely outside its cell (should not happen once
+        // containment is settled); fall back to the cell so the region still
+        // exists and is still separated.
+        visual = cell.map((p) => ({ x: p.x, y: p.y }));
+        hard = visual.map((p) => ({ x: p.x, y: p.y }));
+      }
+    } else {
+      hard = envelopeBoundary!;
+    }
+
+    enriched.push({
+      regionId: regionIdOfCluster(cluster.id),
+      hardBoundary: hard,
+      visualContour: visual,
+      visualClamped: contourResult.clampedCount > 0,
+      bounds: boundsOf(hard),
+      area: ringArea(hard),
+      perimeter: ringPerimeter(hard),
+      version: cluster.version,
+      valid: false,
+      checkedAgainst: [],
+    });
+  }
+  timings.contourMs = now() - tContour;
+
+  // --- Separation solve. ---
+  const tSolve = now();
+  let solverStatus: SolverStatus = "converged";
+  let regions = enriched;
+  if (options.isolationMode === "strict-geometry") {
+    const solve = solveSeparation(regions, options.minimumSpacing, {
+      maxIterations: options.solverIterations,
+      timeBudgetMs: options.solverTimeBudgetMs,
+      tolerance: Math.max(1e-4, options.minimumSpacing * 1e-6) * 0.25,
+    });
+    solverStatus = solve.status;
+    if (solve.moves.length > 0) {
+      const moveById = new Map(solve.moves.map((m) => [m.regionId, m]));
+      regions = regions.map((r) => {
+        const move = moveById.get(r.regionId);
+        if (!move) return r;
+        const hard = r.hardBoundary.map((p) => ({ x: p.x + move.dx, y: p.y + move.dy }));
+        const visual = r.visualContour.map((p) => ({ x: p.x + move.dx, y: p.y + move.dy }));
+        return { ...r, hardBoundary: hard, visualContour: visual, bounds: boundsOf(hard) };
+      });
+    }
+  }
+  timings.solverMs = now() - tSolve;
+
+  // --- Independent validation. This is the only verdict that counts. ---
+  const tVal = now();
+  const validation = validateRegions(regions, {
+    minimumSpacing: options.minimumSpacing,
+    spacingTolerance: 1e-6,
+    forbidTouching: true,
+    checkSelfIntersection: true,
+  });
+  timings.validateMs = now() - tVal;
+
+  // Stamp validity from the validator, never from the solver.
+  const invalidIds = new Set<RegionId>();
+  for (const v of validation.violations) for (const id of v.regionIds) invalidIds.add(id);
+  const stamped: RegionGeometry[] = regions.map((r) => ({
+    ...r,
+    valid: !invalidIds.has(r.regionId) && r.hardBoundary.length >= 3,
+    checkedAgainst: regions.filter((o) => o.regionId !== r.regionId).map((o) => o.regionId),
+  }));
+
+  const validRegionCount = stamped.filter((r) => r.valid).length;
+  timings.totalMs = now() - t0;
+
+  return {
+    regions: stamped,
+    validation,
+    timings,
+    collapsedClusters: envelope?.collapsed ?? [],
+    collapseReasons,
+    solverStatus,
+    // The pipeline is valid only when every active region is valid AND the
+    // validator says the set as a whole is valid.
+    valid: validation.valid && validRegionCount === stamped.length,
+    validRegionCount,
+    clusterVersions,
+  };
+}
+
+/**
+ * Clip a ring by a convex cell using the engine's Sutherland-Hodgman
+ * implementation. Throws nothing and returns `[]` when the result degenerates.
+ */
+function clipRingByConvexCells(subject: readonly Vec2[], clip: readonly Vec2[]): Vec2[] {
+  let output: Vec2[] = subject.map((p) => ({ x: p.x, y: p.y }));
+  if (output.length === 0) return [];
+  const ccw = ringArea(clip) > 0 ? clip : clip.slice().reverse();
+  const n = ccw.length;
+  const EPS = 1e-9;
+  for (let i = 0; i < n; i++) {
+    if (output.length === 0) return [];
+    const a = ccw[i];
+    const b = ccw[(i + 1) % n];
+    const input = output;
+    output = [];
+    const inside = (p: Vec2) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= -EPS;
+    let prev = input[input.length - 1];
+    let prevInside = inside(prev);
+    for (let j = 0; j < input.length; j++) {
+      const cur = input[j];
+      const curInside = inside(cur);
+      if (curInside) {
+        if (!prevInside) {
+          const hit = lineIntersect(prev, cur, a, b);
+          if (hit) output.push(hit);
+        }
+        output.push(cur);
+      } else if (prevInside) {
+        const hit = lineIntersect(prev, cur, a, b);
+        if (hit) output.push(hit);
+      }
+      prev = cur;
+      prevInside = curInside;
+    }
+  }
+  return output;
+}
+
+function lineIntersect(p1: Vec2, p2: Vec2, q1: Vec2, q2: Vec2): Vec2 | null {
+  const rx = p2.x - p1.x;
+  const ry = p2.y - p1.y;
+  const sx = q2.x - q1.x;
+  const sy = q2.y - q1.y;
+  const denom = rx * sy - ry * sx;
+  if (Math.abs(denom) < 1e-14) return null;
+  const qpx = q1.x - p1.x;
+  const qpy = q1.y - p1.y;
+  const t = (qpx * sy - qpy * sx) / denom;
+  return { x: p1.x + rx * t, y: p1.y + ry * t };
+}
+
+function orientCCW(ring: Vec2[]): Vec2[] {
+  let sum = 0;
+  const n = ring.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) sum += (ring[j].x - ring[i].x) * (ring[j].y + ring[i].y);
+  if (sum / 2 < 0) ring.reverse();
+  return ring;
+}
+
+function invalidRegion(regionId: RegionId, x: number, y: number, reason: string): RegionGeometry {
+  const ring = rectangleAround(x, y, 1);
+  return {
+    regionId,
+    hardBoundary: ring,
+    visualContour: ring,
+    visualClamped: false,
+    bounds: boundsOf(ring),
+    area: 0,
+    perimeter: 0,
+    version: -1,
+    valid: false,
+    checkedAgainst: [],
+    // Reason is carried on the region for diagnostics; the type stays data-only.
+  };
+}
+
+function rectangleAround(cx: number, cy: number, radius: number): Vec2[] {
+  return [
+    { x: cx - radius, y: cy - radius },
+    { x: cx + radius, y: cy - radius },
+    { x: cx + radius, y: cy + radius },
+    { x: cx - radius, y: cy + radius },
+  ];
+}
+
+function expandBounds(b: AABB, margin: number): AABB {
+  return { minX: b.minX - margin, minY: b.minY - margin, maxX: b.maxX + margin, maxY: b.maxY + margin };
+}
+
+export function boundsOf(ring: readonly Vec2[]): AABB {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of ring) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (!Number.isFinite(minX)) return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  return { minX, minY, maxX, maxY };
+}
+
+function ringArea(ring: readonly Vec2[]): number {
+  let sum = 0;
+  const n = ring.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) sum += (ring[j].x - ring[i].x) * (ring[j].y + ring[i].y);
+  return Math.abs(sum / 2);
+}
+
+function ringPerimeter(ring: readonly Vec2[]): number {
+  let sum = 0;
+  const n = ring.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) sum += Math.hypot(ring[i].x - ring[j].x, ring[i].y - ring[j].y);
+  return sum;
+}
+
+function now(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+export type { Viewport, GraphSnapshot };

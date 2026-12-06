@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PartitionGraph Engine — Playground</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0d12'/%3E%3Cpath d='M8 16a8 8 0 1 0 16 0 8 8 0 1 0-16 0' fill='none' stroke='%2338bdf8' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%2338bdf8'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <header>
+          <h1>PartitionGraph</h1>
+          <p class="sub">Dynamic graph partitioning engine</p>
+        </header>
+
+        <section>
+          <h2>Renderer</h2>
+          <div id="renderer-buttons" class="button-row"></div>
+        </section>
+
+        <section>
+          <h2>Dataset</h2>
+          <label>Scale <select id="scale"></select></label>
+          <label>Seed <input id="seed" type="number" value="12345" min="0" step="1" /></label>
+          <button id="apply-dataset">Rebuild dataset</button>
+        </section>
+
+        <section>
+          <h2>Isolation</h2>
+          <label>Mode <select id="isolation">
+            <option value="strict-envelope">strict-envelope</option>
+            <option value="strict-geometry">strict-geometry</option>
+          </select></label>
+          <label>Minimum spacing <input id="spacing" type="range" min="0" max="80" value="24" /><output id="spacing-out">24</output></label>
+          <label class="check"><input id="show-hard" type="checkbox" /> Show hard boundaries</label>
+        </section>
+
+        <section>
+          <h2>Compute backend</h2>
+          <label>Backend <select id="compute-backend"></select></label>
+          <div id="compute-env" class="compute-env"></div>
+          <button id="run-compute">Run compute check</button>
+          <div id="compute-status" class="compute-status"></div>
+          <div id="compute-results" class="compute-results"></div>
+        </section>
+
+        <section>
+          <h2>Scenario</h2>
+          <label>Benchmark <select id="scenario"></select></label>
+          <div class="button-row">
+            <button id="start-bench">Start</button>
+            <button id="stop-bench" disabled>Stop</button>
+          </div>
+          <button id="reset">Reset</button>
+        </section>
+
+        <section>
+          <h2>Live metrics</h2>
+          <dl id="metrics"></dl>
+        </section>
+
+        <section>
+          <h2>Validation</h2>
+          <div id="validation" class="validation"></div>
+        </section>
+
+        <section>
+          <h2>Comparison</h2>
+          <div id="comparison"></div>
+        </section>
+      </aside>
+      <main id="stage">
+        <div id="canvas-host"></div>
+        <div id="overlay-hint">Drag to pan · scroll to zoom · drag a node to move it</div>
+        <div id="error-banner" hidden></div>
+      </main>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

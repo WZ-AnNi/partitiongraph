@@ -1,0 +1,440 @@
+import { PartitionGraphEngine } from "@partitiongraph/engine";
+import { generateDataset, DATASET_SCALES, type DatasetScale } from "@partitiongraph/core";
+import type { RendererAdapter, RenderFrame } from "@partitiongraph/renderer";
+import { FpsMeter } from "@partitiongraph/benchmark";
+import { ComputePanel } from "./compute-panel";
+
+/**
+ * Playground shell.
+ *
+ * This file owns the UI and the animation loop; it does not contain any rendering
+ * logic. Every backend is loaded lazily through {@link loadAdapter} and driven
+ * through the same RendererAdapter contract, so switching backends cannot change
+ * the underlying graph, layout result or benchmark dataset.
+ *
+ * Validation is always visible. The UI never hides a failed isolation check to
+ * make a frame rate look better; a failed frame is rendered with a red banner and
+ * listed explicitly.
+ */
+
+type BackendName = "sigma" | "g6" | "pixi" | "spiderweb";
+
+interface AdapterModule {
+  createAdapter: () => RendererAdapter;
+}
+
+const BACKEND_LABELS: Record<BackendName, string> = {
+  sigma: "Sigma.js",
+  g6: "AntV G6",
+  pixi: "PixiJS",
+  spiderweb: "Spiderweb GPU",
+};
+
+let engine: PartitionGraphEngine | null = null;
+let computePanel: ComputePanel | null = null;
+let adapter: RendererAdapter | null = null;
+let currentBackend: BackendName = "pixi";
+let datasetMeta: { checksum: number; nodes: number; edges: number; clusters: number } | null = null;
+
+const fps = new FpsMeter();
+let rafHandle = 0;
+let running = true;
+let benchRunning = false;
+let benchStopRequested = false;
+
+const els = {
+  host: document.getElementById("canvas-host")!,
+  rendererButtons: document.getElementById("renderer-buttons")!,
+  scale: document.getElementById("scale") as HTMLSelectElement,
+  seed: document.getElementById("seed") as HTMLInputElement,
+  applyDataset: document.getElementById("apply-dataset") as HTMLButtonElement,
+  isolation: document.getElementById("isolation") as HTMLSelectElement,
+  spacing: document.getElementById("spacing") as HTMLInputElement,
+  spacingOut: document.getElementById("spacing-out") as HTMLOutputElement,
+  showHard: document.getElementById("show-hard") as HTMLInputElement,
+  scenario: document.getElementById("scenario") as HTMLSelectElement,
+  startBench: document.getElementById("start-bench") as HTMLButtonElement,
+  stopBench: document.getElementById("stop-bench") as HTMLButtonElement,
+  reset: document.getElementById("reset") as HTMLButtonElement,
+  metrics: document.getElementById("metrics")!,
+  validation: document.getElementById("validation")!,
+  comparison: document.getElementById("comparison")!,
+  errorBanner: document.getElementById("error-banner")!,
+  computeBackend: document.getElementById("compute-backend") as HTMLSelectElement,
+  computeEnv: document.getElementById("compute-env")!,
+  runCompute: document.getElementById("run-compute") as HTMLButtonElement,
+  computeStatus: document.getElementById("compute-status")!,
+  computeResults: document.getElementById("compute-results")!,
+};
+
+/** Lazy backend loading so a broken backend cannot break the whole playground. */
+async function loadAdapter(name: BackendName): Promise<RendererAdapter> {
+  switch (name) {
+    case "sigma": {
+      const mod = await import("@partitiongraph/renderer-sigma");
+      return mod.createAdapter();
+    }
+    case "g6": {
+      const mod = await import("@partitiongraph/renderer-g6");
+      return mod.createAdapter();
+    }
+    case "pixi": {
+      const mod = await import("@partitiongraph/renderer-pixi");
+      return mod.createAdapter();
+    }
+    case "spiderweb": {
+      const mod = await import("@partitiongraph/spiderweb");
+      // ?webgl2 forces the fallback so the two paths can be compared side by side.
+      const forceWebgl2 = typeof location !== "undefined" && new URLSearchParams(location.search).has("webgl2");
+      return mod.createAdapter({ forceWebgl2 });
+    }
+    default:
+      throw new Error(`unknown backend ${name}`);
+  }
+}
+
+function showError(message: string | null): void {
+  if (message) {
+    els.errorBanner.textContent = message;
+    els.errorBanner.hidden = false;
+  } else {
+    els.errorBanner.hidden = true;
+    els.errorBanner.textContent = "";
+  }
+}
+
+function buildDataset(): void {
+  const scale = els.scale.value as DatasetScale;
+  const seed = Number(els.seed.value) || 12345;
+  const spec = DATASET_SCALES[scale];
+  const ds = generateDataset({ scale, nodes: spec.nodes, edges: spec.edges, clusters: spec.clusters, seed });
+  datasetMeta = {
+    checksum: ds.metadata.checksum,
+    nodes: ds.graph.nodeCount,
+    edges: ds.graph.edgeCount,
+    clusters: ds.graph.clusterCount,
+  };
+  engine = new PartitionGraphEngine(ds.graph, {
+    isolationMode: els.isolation.value as "strict-envelope" | "strict-geometry",
+    minimumSpacing: Number(els.spacing.value),
+  });
+  const bounds = ds.graph.computeBounds();
+  const w = els.host.clientWidth || 800;
+  const h = els.host.clientHeight || 600;
+  const pad = 1.15;
+  const zoom = Math.min(w / ((bounds.maxX - bounds.minX) * pad), h / ((bounds.maxY - bounds.minY) * pad));
+  engine.setViewport({
+    x: (bounds.minX + bounds.maxX) / 2,
+    y: (bounds.minY + bounds.maxY) / 2,
+    zoom: Number.isFinite(zoom) && zoom > 0 ? zoom : 1,
+    width: w,
+    height: h,
+    dpr: window.devicePixelRatio || 1,
+  });
+}
+
+async function mountBackend(name: BackendName): Promise<void> {
+  showError(null);
+  // Tear down the previous backend completely before creating the new one.
+  if (adapter) {
+    try {
+      adapter.destroy();
+    } catch {
+      /* a failed teardown must not block switching */
+    }
+    adapter = null;
+  }
+  els.host.innerHTML = "";
+  if (!engine) buildDataset();
+  currentBackend = name;
+  for (const btn of els.rendererButtons.querySelectorAll("button")) {
+    btn.classList.toggle("active", (btn as HTMLButtonElement).dataset.backend === name);
+  }
+  try {
+    const next = await loadAdapter(name);
+    await next.initialize({
+      container: els.host,
+      handlers: {
+        onDragStart: (id: number) => engine?.beginDrag(id),
+        onDragMove: (id: number, x: number, y: number) => engine?.dragNode(id, x, y),
+        onDragEnd: (id: number, x: number, y: number) => {
+          engine?.dragNode(id, x, y);
+          engine?.endDrag(id);
+        },
+        onViewportChange: (vp: typeof engine extends null ? never : { x: number; y: number; zoom: number; width: number; height: number }) =>
+          engine?.setViewport(vp),
+        onResize: (w: number, h: number) => {
+          const vp = engine?.viewport;
+          if (vp) engine?.setViewport({ ...vp, width: w, height: h });
+        },
+      },
+      width: els.host.clientWidth,
+      height: els.host.clientHeight,
+      dpr: window.devicePixelRatio || 1,
+    });
+    next.setGraph(engine!.getSnapshot());
+    adapter = next;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    showError(`${BACKEND_LABELS[name]} failed to initialize in this browser: ${message}`);
+  }
+}
+
+/** Build the frame payload once per animation tick and hand it to the adapter. */
+function framePayload(f: ReturnType<PartitionGraphEngine["tick"]>): RenderFrame {
+  const viewport = engine!.viewport;
+  const showHard = els.showHard.checked;
+  void showHard;
+  return {
+    frame: f.frame,
+    version: f.snapshot.version,
+    nodes: f.snapshot.nodes,
+    edges: f.snapshot.edges,
+    clusters: f.snapshot.clusters,
+    regions: f.regions,
+    viewport,
+    dirty: { nodes: true, edges: true, regions: true, viewport: true, fullRedraw: false },
+  };
+}
+
+function renderMetrics(f: ReturnType<PartitionGraphEngine["tick"]>): void {
+  const stats = adapter?.getStats();
+  const rows: Array<[string, string]> = [
+    ["FPS", fps.fps.toFixed(1)],
+    ["Frame", `${fps.frameTimeMs.toFixed(2)} ms`],
+    ["Nodes", String(f.snapshot.nodeCount)],
+    ["Edges", String(f.snapshot.edgeCount)],
+    ["Regions", String(f.regions.length)],
+    ["Core tick", `${f.stats.totalMs.toFixed(2)} ms`],
+    ["Node forces", `${f.stats.nodeForceMs.toFixed(2)} ms`],
+    ["Force backend", engine!.forceBackend],
+    ["Compute fallbacks", String(engine!.computeStats().fallbacks)],
+    ["Region pipeline", `${f.timings.totalMs.toFixed(2)} ms`],
+    ["Envelope", `${f.timings.envelopeMs.toFixed(2)} ms`],
+    ["Contour", `${f.timings.contourMs.toFixed(2)} ms`],
+    ["Solver", `${f.timings.solverMs.toFixed(2)} ms`],
+    ["Validation", `${f.timings.validateMs.toFixed(2)} ms`],
+    ["Renderer", stats ? `${stats.frameMs.toFixed(2)} ms` : "n/a"],
+    ["Checksum", datasetMeta ? String(datasetMeta.checksum) : "—"],
+  ];
+  els.metrics.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+}
+
+function renderValidation(f: ReturnType<PartitionGraphEngine["tick"]>): void {
+  const v = f.validation;
+  const ok = v.valid;
+  const pill = ok
+    ? '<span class="pill ok">● Geometry valid</span>'
+    : '<span class="pill bad">● ISOLATION FAILED</span>';
+  const detail: string[] = [];
+  detail.push(`<div>min observed spacing: ${Number.isFinite(v.minimumObservedSpacing) ? v.minimumObservedSpacing.toFixed(3) : "n/a"} px (required ${engine!.minimumSpacing})</div>`);
+  detail.push(`<div>pairs checked: ${v.pairsChecked} · solver: ${f.solverStatus}</div>`);
+  if (v.violations.length > 0) {
+    const shown = v.violations.slice(0, 5);
+    detail.push('<ul class="violation-list">');
+    for (const viol of shown) detail.push(`<li>${viol.reason}: regions ${viol.regionIds.join(" ↔ ")} — ${viol.detail}</li>`);
+    if (v.violations.length > shown.length) detail.push(`<li>…and ${v.violations.length - shown.length} more</li>`);
+    detail.push("</ul>");
+  }
+  els.validation.innerHTML = pill + detail.join("");
+}
+
+let frameBusy = false;
+
+/**
+ * Frame loop.
+ *
+ * When a compute backend is selected the node-force step is dispatched on it and the
+ * frame waits for that dispatch (async). That is the honest shape: a GPU/worker force
+ * step is asynchronous, and the FPS you see reflects including it. With TypeScript (or
+ * an Auto route that resolves to TypeScript) the loop stays fully synchronous.
+ */
+async function animate(): Promise<void> {
+  if (!running) return;
+  rafHandle = requestAnimationFrame(() => void animate());
+  if (!engine || !adapter || frameBusy) return;
+  frameBusy = true;
+  try {
+    fps.tick();
+    const viewport = { ...engine.viewport, width: els.host.clientWidth, height: els.host.clientHeight };
+    const target = computePanel ? await computePanel.resolveFrameBackend() : null;
+    engine.setComputeBackend(target?.backend ?? null);
+    const f = target && target.backend ? await engine.tickAsync({ viewport }) : engine.tick({ viewport });
+    adapter.applyFrame(framePayload(f));
+    renderMetrics(f);
+    renderValidation(f);
+    if (benchRunning) collectBenchSample(f);
+  } catch (err) {
+    showError(`frame failed: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    frameBusy = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Benchmark mode
+// ---------------------------------------------------------------------------
+
+interface BenchRow {
+  backend: string;
+  fps: number;
+  frameMs: number;
+  p95: number;
+  valid: boolean;
+}
+
+const benchSamples: number[] = [];
+const benchResults: BenchRow[] = [];
+
+function collectBenchSample(f: ReturnType<PartitionGraphEngine["tick"]>): void {
+  benchSamples.push(fps.frameTimeMs);
+  if (benchSamples.length >= 180) finishBench();
+}
+
+function finishBench(): void {
+  if (benchSamples.length > 0) {
+    const sorted = benchSamples.slice().sort((a, b) => a - b);
+    const mean = sorted.reduce((a, b) => a + b, 0) / sorted.length;
+    benchResults.push({
+      backend: currentBackend,
+      fps: 1000 / mean,
+      frameMs: mean,
+      p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))],
+      valid: engine?.isValid() ?? false,
+    });
+  }
+  benchSamples.length = 0;
+  benchRunning = false;
+  els.startBench.disabled = false;
+  els.stopBench.disabled = true;
+  renderComparison();
+}
+
+function renderComparison(): void {
+  if (benchResults.length === 0) {
+    els.comparison.innerHTML = '<p style="color:var(--muted);font-size:11px;margin:0">No benchmark runs yet. Run each backend to compare.</p>';
+    return;
+  }
+  const rows = benchResults
+    .map(
+      (r) =>
+        `<tr><td>${BACKEND_LABELS[r.backend as BackendName] ?? r.backend}</td><td>${r.fps.toFixed(1)}</td><td>${r.frameMs.toFixed(2)}</td><td>${r.p95.toFixed(2)}</td><td>${r.valid ? "✓" : "✗"}</td></tr>`
+    )
+    .join("");
+  els.comparison.innerHTML = `<table><thead><tr><th>Backend</th><th>FPS</th><th>Mean ms</th><th>P95 ms</th><th>Valid</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// ---------------------------------------------------------------------------
+// UI wiring
+// ---------------------------------------------------------------------------
+
+function setupUi(): void {
+  computePanel = new ComputePanel(
+    {
+      select: els.computeBackend,
+      env: els.computeEnv,
+      run: els.runCompute,
+      status: els.computeStatus,
+      results: els.computeResults,
+    },
+    () => (engine ? engine.getSnapshot() : null)
+  );
+  void computePanel.init();
+
+  // Renderer buttons.
+  for (const name of Object.keys(BACKEND_LABELS) as BackendName[]) {
+    const btn = document.createElement("button");
+    btn.textContent = BACKEND_LABELS[name];
+    btn.dataset.backend = name;
+    btn.addEventListener("click", () => void mountBackend(name));
+    els.rendererButtons.appendChild(btn);
+  }
+
+  // Scales.
+  for (const scale of Object.keys(DATASET_SCALES)) {
+    const opt = document.createElement("option");
+    opt.value = scale;
+    opt.textContent = `${scale} (${DATASET_SCALES[scale as DatasetScale].nodes.toLocaleString()} nodes)`;
+    els.scale.appendChild(opt);
+  }
+  els.scale.value = "small";
+
+  // Scenarios.
+  const scenarios = [
+    "static-render",
+    "dynamic-layout",
+    "drag",
+    "region-update",
+    "constraint-stress",
+    "zoom-pan",
+    "mixed-workload",
+  ];
+  for (const s of scenarios) {
+    const opt = document.createElement("option");
+    opt.value = s;
+    opt.textContent = s;
+    els.scenario.appendChild(opt);
+  }
+
+  els.spacing.addEventListener("input", () => {
+    els.spacingOut.textContent = els.spacing.value;
+    engine?.setMinimumSpacing(Number(els.spacing.value));
+  });
+
+  els.isolation.addEventListener("change", () => {
+    engine?.setIsolationMode(els.isolation.value as "strict-envelope" | "strict-geometry");
+  });
+
+  // The hard-boundary overlay is a theme flag; adapters read it when drawing
+  // regions, so toggling it must re-push the theme.
+  els.showHard.addEventListener("change", () => {
+    if (!adapter) return;
+    const theme = adapter.getTheme?.() ?? null;
+    if (theme) adapter.setTheme({ ...theme, showHardBoundary: els.showHard.checked });
+  });
+
+  els.applyDataset.addEventListener("click", () => {
+    buildDataset();
+    if (engine && adapter) adapter.setGraph(engine.getSnapshot());
+  });
+
+  els.reset.addEventListener("click", () => {
+    buildDataset();
+    if (engine && adapter) adapter.setGraph(engine.getSnapshot());
+    benchResults.length = 0;
+    renderComparison();
+  });
+
+  els.startBench.addEventListener("click", () => {
+    benchSamples.length = 0;
+    benchRunning = true;
+    benchStopRequested = false;
+    els.startBench.disabled = true;
+    els.stopBench.disabled = false;
+  });
+
+  els.stopBench.addEventListener("click", () => {
+    benchStopRequested = true;
+    finishBench();
+  });
+
+  window.addEventListener("resize", () => {
+    if (!engine || !adapter) return;
+    const w = els.host.clientWidth;
+    const h = els.host.clientHeight;
+    engine.setViewport({ ...engine.viewport, width: w, height: h });
+    adapter.resize(w, h, window.devicePixelRatio || 1);
+  });
+}
+
+async function boot(): Promise<void> {
+  setupUi();
+  buildDataset();
+  renderComparison();
+  await mountBackend("pixi");
+  void animate();
+}
+
+void boot().catch((err) => {
+  showError(`Playground failed to start: ${err instanceof Error ? err.message : String(err)}`);
+});

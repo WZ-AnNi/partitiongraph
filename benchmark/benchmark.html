@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>PartitionGraph Engine — Browser Benchmark</title>
+    <style>
+      body { margin: 0; background: #0b0d12; color: #e2e8f0; font-family: Inter, system-ui, sans-serif; }
+      #bench-status { position: fixed; inset: 0; display: grid; place-items: center; font-size: 14px; }
+      #bench-stage { position: fixed; inset: 0; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="bench-status">Benchmark harness ready.</div>
+    <div id="bench-stage"></div>
+    <script type="module" src="/dist/browser-entry.mjs"></script>
+  </body>
+</html>
