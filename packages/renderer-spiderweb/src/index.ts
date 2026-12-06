@@ -1,4 +1,4 @@
-import type { GraphSnapshot, Viewport } from "@partitiongraph/core";
+import type { ClusterState, GraphSnapshot, Viewport } from "@partitiongraph/core";
 import {
   BaseRendererAdapter,
   DEFAULT_THEME,
@@ -13,6 +13,7 @@ import {
 import { clipTransformFor, panByScreenDelta, screenToWorldX, screenToWorldY, zoomAtScreenPoint } from "./camera.js";
 import { parseColor } from "./colors.js";
 import { NodeHitGrid } from "./hitGrid.js";
+import { LabelLayer } from "./labels.js";
 import { SceneBuilder } from "./scene.js";
 import { WebGl2Backend } from "./webgl2.js";
 import { WebGpuBackend, type SceneLike } from "./webgpu.js";
@@ -48,12 +49,18 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     // Hit testing lives in the adapter (a uniform grid over node positions), not in
     // the backend, so we advertise that honestly.
     nativeHitTesting: false,
-    labels: false,
+    // Labels are drawn by a transparent 2D canvas above the GPU canvas, and only
+    // when the scene is redrawn (see labels.ts). Not a GPU glyph atlas — the
+    // capability means "labels are supported at low cost", which holds.
+    labels: true,
   };
 
   private readonly options: SpiderwebOptions;
   private canvas: HTMLCanvasElement | null = null;
   private backend: AnyBackend | null = null;
+  private labelLayer: LabelLayer | null = null;
+  /** Latest clusters, kept so a camera gesture can redraw labels alone. */
+  private lastClusters: readonly ClusterState[] = [];
   private builder = new SceneBuilder();
   private hitGrid = new NodeHitGrid();
   private lastScene: SceneLike | null = null;
@@ -115,6 +122,7 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     if (!this.backend) {
       this.backend = WebGl2Backend.create(canvas, width, height, dpr);
     }
+    this.labelLayer = new LabelLayer(options.container, width, height, dpr);
     this.resize(width, height, dpr);
     this.attachListeners(canvas);
   }
@@ -128,6 +136,8 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     this.builder.reset();
     this.lastVersion = -1;
     this.lastRegionKey = "";
+    this.lastClusters = [];
+    this.labelLayer?.clear();
     // Node ids live here (the GPU scene stores positions only, for bandwidth).
     const ids = new Int32Array(graph.nodes.length);
     for (let i = 0; i < graph.nodes.length; i++) ids[i] = graph.nodes[i].id;
@@ -166,6 +176,7 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     this.lastThemeKey = themeKey;
     this.lastShowHard = this.effectiveTheme().showHardBoundary;
 
+    this.lastClusters = frame.clusters;
     const theme = this.effectiveTheme();
     const clip = clipTransformFor(frame.viewport);
     const scene = this.builder.build(
@@ -184,6 +195,7 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
       size: [frame.viewport.width, frame.viewport.height],
       zoom: frame.viewport.zoom,
     });
+    this.labelLayer?.draw(this.lastClusters, frame.viewport, theme);
     this.recordFrame(startedAt, 0, scene.nodeCount, scene.edgeCount, this.backend.lastDrawCalls);
   }
 
@@ -199,6 +211,7 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     const nextDpr = dpr ?? this.viewport.dpr ?? 1;
     this.viewport = { ...this.viewport, width, height, dpr: nextDpr };
     this.backend?.resize(width, height, nextDpr);
+    this.labelLayer?.resize(width, height, nextDpr);
     this.drawCurrent();
   }
 
@@ -246,6 +259,8 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     if (this.destroyed) return;
     this.destroyed = true;
     this.detachListeners();
+    this.labelLayer?.destroy();
+    this.labelLayer = null;
     this.backend?.destroy();
     this.backend = null;
     if (this.canvas && this.canvas.parentElement) this.canvas.parentElement.removeChild(this.canvas);
@@ -281,6 +296,14 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
       size: [this.viewport.width, this.viewport.height],
       zoom: this.viewport.zoom,
     });
+    // Pan/zoom moves labels too, and the static fast path is bypassed here, so the
+    // overlay must follow the camera.
+    this.labelLayer?.draw(this.lastClusters, this.viewport, theme);
+  }
+
+  /** Labels drawn in the last pass (diagnostics and the browser test use it). */
+  get labelsDrawn(): number {
+    return this.labelLayer ? this.labelLayer.labelCount : 0;
   }
 
   private attachListeners(canvas: HTMLCanvasElement): void {

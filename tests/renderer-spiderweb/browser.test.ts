@@ -129,6 +129,10 @@ interface PathResult {
   readonly painted: number;
   readonly total: number;
   readonly grownNodes: number;
+  /** Region labels drawn in the last pass (2D overlay, not GPU text). */
+  readonly labelsDrawn: number;
+  /** Canvases inside the container: the GPU canvas plus the label overlay. */
+  readonly canvases: number;
 }
 
 const setup = await (async (): Promise<{ result: { webgpu: PathResult | { error: string }; webgl2: PathResult | { error: string } }; errors: string[]; close: () => Promise<void> } | null> => {
@@ -243,6 +247,8 @@ const setup = await (async (): Promise<{ result: { webgpu: PathResult | { error:
           painted,
           total,
           grownNodes: bigNodes.length,
+          labelsDrawn: adapter.labelsDrawn,
+          canvases: host.querySelectorAll("canvas").length,
         };
         adapter.destroy();
         return info;
@@ -288,6 +294,10 @@ describe.skipIf(setup === null)("spiderweb renderer (real browser)", () => {
       expect(r.hitOk).toBe(true);
       // Real pixels: the graph must actually be painted, not just "drawn".
       expect(r.painted).toBeGreaterThan(500);
+      // Labels are a real 2D overlay above the GPU canvas, and the dataset's
+      // clusters all have labels, so every visible one must be emitted.
+      expect(r.labelsDrawn).toBeGreaterThan(0);
+      expect(r.canvases).toBe(2);
     }
   });
 
@@ -306,6 +316,8 @@ describe.skipIf(setup === null)("spiderweb renderer (real browser)", () => {
     expect(r.drawCalls).toBeGreaterThanOrEqual(3);
     expect(r.hitOk).toBe(true);
     expect(r.painted).toBeGreaterThan(500);
+    expect(r.labelsDrawn).toBeGreaterThan(0);
+    expect(r.canvases).toBe(2);
   });
 
   it("raises no page errors", () => {

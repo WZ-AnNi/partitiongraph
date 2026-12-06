@@ -71,7 +71,29 @@ getViewport, resize, setTheme, getTheme, hitTest, getStats, renderNow, destroy.
 Interaction is reported through the handlers (onDragStart/Move/End,
 onViewportChange, onNodeClick); the engine owns state. Advertised capabilities are
 honest: nativeRegions true, batchedNodes true, gpu true, nativeHitTesting false
-(a uniform grid in the adapter does hit testing), labels false.
+(a uniform grid in the adapter does hit testing), labels true — see below for what
+"labels" means here.
+
+## Region labels: a 2D overlay, not a glyph atlas
+
+Cluster labels are drawn by a transparent 2D canvas layered above the GPU canvas.
+This is deliberate and stated plainly rather than dressed up as GPU text:
+
+- **Why not a glyph atlas.** An atlas means a texture build step, kerning tables and
+  a quad per glyph — the "sprite/text system" this package exists to avoid. For
+  label counts in the tens (one per region) it would be more machinery, not less.
+- **What it costs.** One 2D pass, and only when the scene is redrawn: a static frame
+  skips the GPU pass *and* the label pass (the same version/camera/theme check), and
+  a pan/zoom redraws labels with the camera because their positions moved.
+- **Legibility.** Text is stroked with the page background colour first (a halo), so
+  it stays readable over nodes, edges and region fills without a filled box that
+  would hide geometry.
+- **Placement is pure and tested.** `labelPlacements()` maps each cluster centroid
+  through the same camera maths the GPU uses, drops empty labels, hides labels below
+  zoom 0.08 and culls anchors outside the viewport margin. Because the engine now
+  guarantees a region encloses its nodes, a label sits inside its own region.
+- **No new draw calls on the GPU path** — the overlay is a separate element, so the
+  GPU frame is still 4-5 draws.
 
 ## Usage
 
@@ -90,9 +112,11 @@ side by side.
 ## Verification
 
 - tests/renderer-spiderweb/*.test.ts (camera, triangulation, colours, hit grid,
-  scene builder): Node-only unit tests.
+  scene builder, label placement): Node-only unit tests.
 - tests/renderer-spiderweb/browser.test.ts: real Chrome, a real engine frame, BOTH
-  backends, asserting drawnNodes/drawnEdges, draw-call count, hit-test ids and —
+  backends, asserting drawnNodes/drawnEdges, draw-call count, hit-test ids, that
+  region labels were actually emitted (10 of 10 labelled clusters) with both canvases
+  present, and —
   critically — actual painted pixels (counted by copying the canvas into a 2D
   context), so "stats look right but nothing is painted" cannot pass.
 - scripts/verify-playground.mjs mounts it in the real playground for both paths and
