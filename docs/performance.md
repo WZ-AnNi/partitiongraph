@@ -330,17 +330,19 @@ npm run soak -- --seconds 180 --scale medium --scenario mixed-workload --json be
 
 Results (this machine, 2026-12-06; raw samples in the JSON files with the verdict):
 
-| run | scale | duration | frames | frame time | heap after GC | verdict |
-|---|---|---:|---:|---:|---|---|
-| mixed-workload | medium (5k) | 180 s | 2538 | 70.7 ms mean / 98.5 ms p95 | 11.73 -> 11.70 MiB (**1.00x**) | no leak, no degradation |
-| dynamic-layout | large (20k) | 120 s | 276 | 433.8 ms mean / 510.6 ms p95 | 35.04 -> 35.15 MiB (**1.00x**) | no leak, no degradation |
+| run | scale | duration | frames | frame time | heap after GC | rebuild leak | verdict |
+|---|---|---:|---:|---:|---|---|---|
+| mixed-workload | medium (5k) | 120 s | 1666 | 71.9 ms mean / 101.7 ms p95 | 14.42 -> 14.40 MiB (**1.00x**) | 20 engines, 15.00 -> 15.04 MiB (**1.00x**) | no leak, no degradation |
+| dynamic-layout | large (20k) | 90 s | 215 | 416.9 ms mean / 496.4 ms p95 | 50.88 -> 50.98 MiB (**1.00x**) | 6 engines, 51.13 -> 50.73 MiB (**0.99x**) | no leak, no degradation |
 
-The 180 s medium run is the useful one: 2538 frames is long enough for a leaking
-per-frame cache to show, and heap after forced GC is **flat to three significant
-figures** (range 11.53-12.41 MiB, i.e. ordinary GC sawtooth with no trend). Frame
-time is also flat — the last quarter is 1.03x the first at medium and 0.98x at large,
-which is noise, not decay. A steady 70 ms/frame at medium is the honest number: it is
-**core-bound**, matching §3.
+Heap after forced GC is **flat to three significant figures** in both the steady-state
+loop and the rebuild loop (the range is ordinary GC sawtooth with no trend). Frame time
+is flat too: last quarter is 1.12x the first at medium and 0.97x at large — noise, not
+decay. The **rebuild phase** is the one that matters for the playground's "Rebuild
+dataset" button: 20 successive fresh engines retain nothing (15.00 -> 15.04 MiB), and at
+20k nodes 6 successive engines also retain nothing (51.13 -> 50.73 MiB).
+
+A steady ~72 ms/frame at medium is the honest number: it is **core-bound**, matching §3.
 
 Raw samples are stored with the verdict, so the claim can be re-derived from data
 rather than trusted.
@@ -348,11 +350,12 @@ rather than trusted.
 What it can and cannot catch:
 
 - It **does** catch a retained-graph leak (heap after GC growing with frames), an
-  unbounded cache, and sustained frame-time decay from thermal throttling or an
-  incrementally slower path.
-- It **cannot** catch a leak that is bounded but too large, a leak that only appears
-  with repeated dataset rebuilds (the soak keeps one graph and mutates it), or GPU
-  memory pressure (that needs `chrome://gpu` instrumentation, not JS counters).
+  unbounded cache, sustained frame-time decay from thermal throttling or an
+  incrementally slower path, **and** retention across dataset rebuilds
+  (`--rebuilds N` builds N fresh datasets + engines, forces GC between them and drops
+  the reference — the playground's "Rebuild dataset" path).
+- It **cannot** catch a leak that is bounded but too large, or GPU memory pressure
+  (that needs `chrome://gpu` instrumentation, not JS counters).
 
 ## 8. Reproducing
 

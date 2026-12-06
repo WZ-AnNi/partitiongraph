@@ -124,13 +124,15 @@ Stated plainly rather than glossed over:
    slower — declined on evidence, not skipped. Pixi still reports `labels: false`.
 6. **Long-run behaviour is characterised, with a stated instrument limit.**
    `scripts/soak.mjs` (`npm run soak`) runs the real engine for minutes and fails on
-   a retained heap leak or sustained frame-time decay. Measured: 180 s at medium =
-   2538 frames, heap after forced GC **11.73 -> 11.70 MiB (1.00x)**, last-quarter
-   frame time **1.03x** the first; 120 s at large (20k nodes) = 276 frames,
-   **35.04 -> 35.15 MiB (1.00x)**, **0.98x**. Both verdicts "no leak, no degradation".
-   The instrument's limit is stated in the script and in §6.2: it cannot see GPU
-   memory pressure, a bounded-but-too-large leak, or leaks that only appear when the
-   dataset is rebuilt repeatedly (the soak mutates one graph).
+   a retained heap leak or sustained frame-time decay, **and** retention across
+   dataset rebuilds (`--rebuilds N`). Measured: 120 s at medium = 1666 frames, heap
+   after forced GC **14.42 -> 14.40 MiB (1.00x)**, last-quarter frame time **1.12x**
+   the first, and **20 successive dataset+engine rebuilds stay flat at
+   15.00 -> 15.04 MiB**; 90 s at large (20k nodes) = 215 frames, **50.88 -> 50.98 MiB
+   (1.00x)**, **0.97x**, with 6 rebuilds at **51.13 -> 50.73 MiB (0.99x)**. Both
+   verdicts "no leak, no degradation". The instrument's limit is stated in the script
+   and in §6.2: it cannot see GPU memory pressure, or a leak that is bounded but too
+   large for the 1.5x threshold.
 7. **G6's DTS emission** requires a hand-authored `public-types.d.mts` because
    G6 v5's transitive declarations contain a default-export mismatch; the runtime
    bundle is unaffected. This is documented in the package.

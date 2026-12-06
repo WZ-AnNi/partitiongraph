@@ -13,6 +13,10 @@
  *     quarter by more than `--slowdown` (default 3x). JIT warm-up makes the early
  *     frames slower, so this only ever catches *sustained* decay (thermal throttling,
  *     unbounded queue growth, incrementally slower caches).
+ *   - **Rebuild leak** (`--rebuilds N`): creates a fresh dataset + engine + viewport
+ *     N times (the playground's "Rebuild dataset" path), forcing GC between rebuilds
+ *     and dropping the reference. This catches retention that only appears when the
+ *     graph is replaced, which the steady-state loop above cannot see.
  *
  * Usage:
  *   node --expose-gc scripts/soak.mjs [--seconds 120] [--scale medium]
@@ -30,6 +34,7 @@ const args = {
   slowdown: 3,
   json: null,
   quiet: false,
+  rebuilds: 0,
 };
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
@@ -41,6 +46,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--heapGrowth" && next) { args.heapGrowth = Number(next); i++; }
   else if (a === "--slowdown" && next) { args.slowdown = Number(next); i++; }
   else if (a === "--json" && next) { args.json = next; i++; }
+  else if (a === "--rebuilds" && next) { args.rebuilds = Number(next); i++; }
   else if (a === "--quiet") args.quiet = true;
 }
 
@@ -64,6 +70,8 @@ if (!spec) {
   process.exit(2);
 }
 
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
 function heapAfterGc() {
   global.gc();
   return process.memoryUsage().heapUsed / (1024 * 1024);
@@ -84,6 +92,44 @@ const warmupFrames = 30;
 let t = performance.now();
 for (let i = 0; i < warmupFrames; i++) engine.tick({ layout: true, regions: true });
 const warmupMs = performance.now() - t;
+
+// ---- optional rebuild-leak phase: replace dataset+engine repeatedly ----
+let rebuilds = null;
+if (args.rebuilds > 0) {
+  const heapAfterEach = [];
+  for (let i = 0; i < args.rebuilds; i++) {
+    // Fresh dataset, fresh engine, fresh viewport — exactly what "Rebuild dataset"
+    // does. The previous engine must become unreachable when we overwrite the binding.
+    const ds2 = generateDataset({
+      scale: args.scale,
+      nodes: spec.nodes,
+      edges: spec.edges,
+      clusters: spec.clusters,
+      seed: 999 + i,
+    });
+    let engine2 = new PartitionGraphEngine(ds2.graph, { isolationMode: "strict-envelope", minimumSpacing: 24 });
+    engine2.setViewport({ x: 0, y: 0, zoom: 1, width: 1280, height: 800, dpr: 1 });
+    for (let f2 = 0; f2 < 12; f2++) engine2.tick({ layout: true, regions: true });
+    engine2 = null;
+    heapAfterEach.push(+heapAfterGc().toFixed(2));
+  }
+  const third = Math.max(1, Math.floor(heapAfterEach.length / 3));
+  const firstThird = mean(heapAfterEach.slice(0, third));
+  const lastThird = mean(heapAfterEach.slice(-third));
+  rebuilds = {
+    count: args.rebuilds,
+    heapAfterEachMiB: heapAfterEach,
+    firstThirdMeanMiB: +firstThird.toFixed(2),
+    lastThirdMeanMiB: +lastThird.toFixed(2),
+    growth: firstThird > 0 ? +(lastThird / firstThird).toFixed(3) : 1,
+    leakFree: firstThird > 0 ? lastThird / firstThird <= args.heapGrowth : true,
+  };
+  console.log(
+    `  rebuilds: ${args.rebuilds} engines; heap after GC ${firstThird.toFixed(2)}MiB -> ` +
+      `${lastThird.toFixed(2)}MiB (growth ${rebuilds.growth.toFixed(2)}x) ` +
+      `${rebuilds.leakFree ? "no leak" : "REBUILD LEAK"}`
+  );
+}
 
 const samples = [];
 const startedAt = performance.now();
@@ -137,7 +183,6 @@ if (samples.length === 0) samples.push({ atMs: Math.round(totalMs), frames, heap
 
 // ---- analysis ----
 const quarter = Math.max(1, Math.floor(frameTimes.length / 4));
-const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const firstFrames = mean(frameTimes.slice(0, quarter));
 const lastFrames = mean(frameTimes.slice(-quarter));
 const half = Math.max(1, Math.floor(samples.length / 2));
@@ -171,8 +216,9 @@ const result = {
     samples,
   },
   slowdown: +slowdown.toFixed(3),
+  rebuilds,
   verdict: {
-    leakFree: heapGrowth <= args.heapGrowth,
+    leakFree: heapGrowth <= args.heapGrowth && (rebuilds === null || rebuilds.leakFree),
     noDegradation: slowdown <= args.slowdown,
   },
 };
