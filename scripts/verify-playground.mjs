@@ -171,6 +171,36 @@ try {
   });
   await page.screenshot({ path: resolve(shots, "pg-spiderweb-medium.png") });
 
+  // Presentation switch: hiding cross-cluster bridges must cut the drawn edge
+  // count while layout, region count and validation stay exactly as they were.
+  const readMetric = (name) =>
+    page.evaluate((label) => {
+      const el = document.querySelector("#metrics");
+      const dts = el ? el.querySelectorAll("dt") : [];
+      const dds = el ? el.querySelectorAll("dd") : [];
+      for (let i = 0; i < dts.length; i++) if ((dts[i].textContent ?? "") === label) return dds[i]?.textContent ?? "";
+      return "";
+    }, name);
+  const edgesBefore = await readMetric("Edges");
+  const regionsBefore = await readMetric("Regions");
+  await page.check("#hide-cross");
+  await page.waitForTimeout(1500);
+  const edgesAfter = await readMetric("Edges");
+  spider.hideCross = {
+    before: edgesBefore,
+    after: edgesAfter,
+    regionsBefore,
+    regionsAfter: await readMetric("Regions"),
+    banner: await page.evaluate(() => {
+      const b = document.querySelector("#error-banner");
+      return b && !b.hasAttribute("hidden") ? b.textContent : null;
+    }),
+    validation: await page.evaluate(() => document.querySelector("#validation .pill")?.textContent ?? ""),
+  };
+  await page.screenshot({ path: resolve(shots, "pg-spiderweb-medium-nobridges.png") });
+  await page.uncheck("#hide-cross");
+  await page.waitForTimeout(800);
+
   // Same page with the WebGL2 fallback forced, to prove both backends render in situ.
   await page.goto(`http://127.0.0.1:${port}/?webgl2`, { waitUntil: "networkidle", timeout: 60000 });
   await page.waitForFunction(
@@ -197,6 +227,17 @@ try {
     (liveBackends.wasm.startsWith("wasm") || /unavailable|fallback/.test(liveBackends.wasm)) &&
     (liveBackends.webgpu.startsWith("webgpu") || /unavailable|fallback/.test(liveBackends.webgpu));
 
+  // "123 / 2000 (bridges hidden)" -> the hidden run must draw strictly fewer.
+  const hiddenEdges = /^\s*(\d+)\s*\/\s*(\d+)/.exec(spider.hideCross?.after ?? "");
+  const hideCrossOk =
+    hiddenEdges !== null &&
+    Number(hiddenEdges[1]) < Number(hiddenEdges[2]) &&
+    Number(hiddenEdges[1]) > 0 &&
+    spider.hideCross.regionsAfter === spider.hideCross.regionsBefore &&
+    spider.hideCross.banner === null &&
+    /valid/i.test(spider.hideCross.validation) &&
+    !/FAILED/i.test(spider.hideCross.validation);
+
   const spiderOk =
     spider.canvases > 0 &&
     spider.errorBannerAfterGrow === null &&
@@ -204,7 +245,8 @@ try {
     spider.banner === null &&
     Number(spider.fps) > 0 &&
     spiderWebgl2.canvases > 0 &&
-    spiderWebgl2.banner === null;
+    spiderWebgl2.banner === null &&
+    hideCrossOk;
   ok = canvases > 0 && Number(metrics["Regions"] ?? "0") > 0 && !errBanner && tsAllPass && liveOk && spiderOk;
   detail = JSON.stringify(
     {

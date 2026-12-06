@@ -1,6 +1,6 @@
 import { PartitionGraphEngine } from "@partitiongraph/engine";
 import { generateDataset, DATASET_SCALES, type DatasetScale } from "@partitiongraph/core";
-import type { RendererAdapter, RenderFrame } from "@partitiongraph/renderer";
+import { visibleEdges, type RendererAdapter, type RenderFrame } from "@partitiongraph/renderer";
 import { FpsMeter } from "@partitiongraph/benchmark";
 import { ComputePanel } from "./compute-panel";
 
@@ -41,6 +41,9 @@ let rafHandle = 0;
 let running = true;
 let benchRunning = false;
 let benchStopRequested = false;
+/** Bumped whenever a presentation switch changes, so the next frame is a full redraw. */
+let displayEpoch = 0;
+let lastDisplayEpoch = -1;
 
 const els = {
   host: document.getElementById("canvas-host")!,
@@ -52,6 +55,7 @@ const els = {
   spacing: document.getElementById("spacing") as HTMLInputElement,
   spacingOut: document.getElementById("spacing-out") as HTMLOutputElement,
   showHard: document.getElementById("show-hard") as HTMLInputElement,
+  hideCross: document.getElementById("hide-cross") as HTMLInputElement,
   scenario: document.getElementById("scenario") as HTMLSelectElement,
   startBench: document.getElementById("start-bench") as HTMLButtonElement,
   stopBench: document.getElementById("stop-bench") as HTMLButtonElement,
@@ -180,20 +184,46 @@ async function mountBackend(name: BackendName): Promise<void> {
   }
 }
 
+/** How many edges cross a cluster boundary (metrics only; the adapter does the filtering). */
+function crossClusterEdgeCount(
+  nodes: ReturnType<PartitionGraphEngine["getSnapshot"]>["nodes"],
+  edges: ReturnType<PartitionGraphEngine["getSnapshot"]>["edges"]
+): number {
+  const clusterOf = new Map<number, number>();
+  for (const n of nodes) clusterOf.set(n.id, n.cluster);
+  let count = 0;
+  for (const e of edges) {
+    const a = clusterOf.get(e.source);
+    const b = clusterOf.get(e.target);
+    if (a !== undefined && b !== undefined && a !== b) count++;
+  }
+  return count;
+}
+
 /** Build the frame payload once per animation tick and hand it to the adapter. */
 function framePayload(f: ReturnType<PartitionGraphEngine["tick"]>): RenderFrame {
   const viewport = engine!.viewport;
-  const showHard = els.showHard.checked;
-  void showHard;
+  // Presentation-only: hiding cross-cluster bridges must not change layout or
+  // validation, so the filter is applied to the frame, never to the graph.
+  const edges = visibleEdges(f.snapshot.nodes, f.snapshot.edges, {
+    hideCrossClusterEdges: els.hideCross.checked,
+  });
   return {
     frame: f.frame,
     version: f.snapshot.version,
     nodes: f.snapshot.nodes,
-    edges: f.snapshot.edges,
+    edges,
     clusters: f.snapshot.clusters,
     regions: f.regions,
     viewport,
-    dirty: { nodes: true, edges: true, regions: true, viewport: true, fullRedraw: false },
+    // A display switch changes no version, so force exactly one full redraw.
+    dirty: {
+      nodes: true,
+      edges: true,
+      regions: true,
+      viewport: true,
+      fullRedraw: displayEpoch !== lastDisplayEpoch,
+    },
   };
 }
 
@@ -203,7 +233,9 @@ function renderMetrics(f: ReturnType<PartitionGraphEngine["tick"]>): void {
     ["FPS", fps.fps.toFixed(1)],
     ["Frame", `${fps.frameTimeMs.toFixed(2)} ms`],
     ["Nodes", String(f.snapshot.nodeCount)],
-    ["Edges", String(f.snapshot.edgeCount)],
+    ["Edges", els.hideCross.checked
+      ? `${f.snapshot.edgeCount - crossClusterEdgeCount(f.snapshot.nodes, f.snapshot.edges)} / ${f.snapshot.edgeCount} (bridges hidden)`
+      : String(f.snapshot.edgeCount)],
     ["Regions", String(f.regions.length)],
     ["Core tick", `${f.stats.totalMs.toFixed(2)} ms`],
     ["Node forces", `${f.stats.nodeForceMs.toFixed(2)} ms`],
@@ -261,6 +293,7 @@ async function animate(): Promise<void> {
     engine.setComputeBackend(target?.backend ?? null);
     const f = target && target.backend ? await engine.tickAsync({ viewport }) : engine.tick({ viewport });
     adapter.applyFrame(framePayload(f));
+    lastDisplayEpoch = displayEpoch;
     renderMetrics(f);
     renderValidation(f);
     if (benchRunning) collectBenchSample(f);
@@ -391,6 +424,12 @@ function setupUi(): void {
     if (!adapter) return;
     const theme = adapter.getTheme?.() ?? null;
     if (theme) adapter.setTheme({ ...theme, showHardBoundary: els.showHard.checked });
+  });
+
+  els.hideCross.addEventListener("change", () => {
+    // Bump the epoch; the next frame carries fullRedraw: true and the adapter
+    // rebuilds the edge batch with the new visibility.
+    displayEpoch++;
   });
 
   els.applyDataset.addEventListener("click", () => {

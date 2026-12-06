@@ -139,6 +139,9 @@ The playground lets you:
 - choose dataset scale and seed,
 - switch isolation mode and minimum spacing live,
 - show hard boundaries,
+- **hide cross-cluster edges** (a presentation-only switch: the graph, layout and
+  validation keep every edge; only the drawing drops bridges — the Edges metric
+  shows "drawn / total"),
 - run a per-backend benchmark and compare FPS / mean / P95 side by side,
 - and see the **validation verdict at all times** — a failed isolation check is
   shown in red and listed, never hidden.

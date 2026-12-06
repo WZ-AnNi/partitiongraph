@@ -134,6 +134,42 @@ export interface RendererMountOptions {
   readonly regionsBehind?: boolean;
 }
 
+/**
+ * Presentation-only switches a host may apply before handing a frame to an adapter.
+ *
+ * These never change layout, collision, isolation or validation — they only decide
+ * what is drawn. Keeping them out of the engine is deliberate: the graph is the
+ * source of truth, and hiding an edge from the screen must not hide it from physics.
+ */
+export interface RendererDisplayOptions {
+  /** Draw only edges whose endpoints sit in the same cluster (bridges are hidden). */
+  readonly hideCrossClusterEdges?: boolean;
+}
+
+/**
+ * Apply {@link RendererDisplayOptions} to a frame's edge list.
+ *
+ * Returns the input array unchanged when the option is off (no allocation on the
+ * common path). An edge with an unknown endpoint is kept: dropping geometry because
+ * a lookup failed would silently falsify the picture.
+ */
+export function visibleEdges(
+  nodes: readonly NodeView[],
+  edges: readonly EdgeView[],
+  options: RendererDisplayOptions = {}
+): readonly EdgeView[] {
+  if (!options.hideCrossClusterEdges || edges.length === 0) return edges;
+  const clusterOf = new Map<number, number>();
+  for (const n of nodes) clusterOf.set(n.id, n.cluster);
+  const out: EdgeView[] = [];
+  for (const e of edges) {
+    const a = clusterOf.get(e.source);
+    const b = clusterOf.get(e.target);
+    if (a === undefined || b === undefined || a === b) out.push(e);
+  }
+  return out;
+}
+
 /** Per-adapter timing counters, used to separate renderer cost from core cost. */
 export interface RendererStats {
   /** Milliseconds spent inside this adapter's last frame. */

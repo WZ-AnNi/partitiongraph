@@ -1,6 +1,6 @@
 import { PartitionGraphEngine } from "@partitiongraph/engine";
 import { generateDataset, DATASET_SCALES, type DatasetScale } from "@partitiongraph/core";
-import type { RendererAdapter } from "@partitiongraph/renderer";
+import { visibleEdges, type RendererAdapter } from "@partitiongraph/renderer";
 import { runBenchmark, defaultViewport, type BenchmarkBackend } from "./runner.js";
 import type { ScenarioRenderer } from "./scenarios.js";
 import { generateReport, toMarkdown, type BenchmarkReport } from "./report.js";
@@ -26,6 +26,10 @@ export interface BrowserBenchOptions {
 }
 
 type AdapterFactory = () => RendererAdapter | Promise<RendererAdapter>;
+
+/** `?hide-cross-cluster` runs every scenario with cross-cluster bridges hidden. */
+const HIDE_CROSS_CLUSTER =
+  typeof location !== "undefined" && new URLSearchParams(location.search).has("hide-cross-cluster");
 
 /** Adapters are loaded lazily so one broken backend cannot break the harness. */
 /**
@@ -103,7 +107,11 @@ function wrapAdapter(adapter: RendererAdapter, container: HTMLElement, engine: P
         frame: engine.frame,
         version: engine.getSnapshot().version,
         nodes: engine.getSnapshot().nodes,
-        edges: engine.getSnapshot().edges,
+        // `?hide-cross-cluster` benchmarks the presentation switch; it never changes
+        // the graph or the engine's layout work.
+        edges: visibleEdges(engine.getSnapshot().nodes, engine.getSnapshot().edges, {
+          hideCrossClusterEdges: HIDE_CROSS_CLUSTER,
+        }),
         clusters: engine.getSnapshot().clusters,
         regions: engine.getRegions(),
         viewport: vp,
