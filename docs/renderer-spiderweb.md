@@ -19,12 +19,14 @@ back — it never silently pretends the GPU path is active.
 ## Why it is fast
 
 1. **Flat typed arrays, built once per frame.** SceneBuilder produces (x,y,radius)
-   node instances, segment instances for edges/outlines, and ear-clipped triangles
-   for region fills. Arrays grow and are reused, so a steady frame allocates nothing.
+   node instances, an **index-only** edge list, segment instances for region
+   outlines, and ear-clipped triangles for region fills. Arrays grow and are reused,
+   so a steady frame allocates nothing.
 2. **One draw per primitive kind.** Nodes: one instanced quad with an SDF circle in
-   the fragment shader. Edges + region outlines + hard boundaries: one instanced
-   segment-quad pass each (screen-space width, expanded in the vertex shader).
-   Region fills: one triangle-list pass.
+   the fragment shader. Edges: one instanced pass whose instances carry only
+   (source, target). Region outlines + hard boundaries: one instanced segment-quad
+   pass each (screen-space width, expanded in the vertex shader). Region fills: one
+   triangle-list pass.
 3. **World -> clip happens on the GPU.** The CPU uploads raw world coordinates; the
    vertex shader applies the camera. No per-node transform pass.
 4. **A load-bearing compute pass (WebGPU).** prep reads the raw node array
@@ -34,9 +36,53 @@ back — it never silently pretends the GPU path is active.
    reads the buffer the compute pass produced.
 5. **Region triangulation is version-gated.** A region is ear-clipped only when its
    version changed; unchanged regions reuse their cached triangles.
+6. **The edge index is persistent, and camera-only redraws upload nothing.** See the
+   next section: an edge's GPU record is two integers, positions come from the node
+   buffer, and a frame whose scene revision did not change re-sends zero vertex data.
 
 Region outlines are real GPU segments, so concave contours are correct — no
 bounding-box or circle approximation anywhere.
+
+## Persistent edge index (why medium/static got 3-5x faster)
+
+The first version built a segment quad per edge on the CPU every frame — five floats
+per edge, uploaded as instance data. At medium (5k nodes / 15k edges) that is 480 KB
+of upload per frame and a full O(m) float pass, and it was the stated floor of the
+design ("medium static is roughly at parity with Pixi").
+
+What changed:
+
+| Before | After |
+|---|---|
+| per-edge instance = (x0, y0, x1, y1, halfWidth) + colour, 32 B | per-edge instance = (sourceIndex, targetIndex), **8 B** |
+| rebuilt and uploaded **every frame** | uploaded only when the **topology** changes |
+| edge half width / colour per instance | one uniform each |
+| node positions duplicated in edge data | read from the node buffer (WebGPU storage buffer, WebGL2 RGBA32F texture) |
+
+Topology detection is an FNV-1a signature over (source, target) pairs; a match means
+the index buffer already holds exactly this list. Moving nodes does **not** change the
+signature, which is the common case during layout.
+
+Second change in the same spirit: `draw(..., { upload: false })` for camera-only
+redraws (pan/zoom, `renderNow()` on an unchanged scene). The vertex/index buffers
+already hold the geometry; only the uniforms change, plus the node compute pass
+(which must rerun because culling depends on the camera). A static/pan frame is now
+uniform writes + one compute dispatch + 4-5 draws.
+
+Measured on this machine, same run (`--backends pixi,spiderweb --scales small,medium
+--scenarios static-render,dynamic-layout`):
+
+| scenario | scale | PixiJS (custom batched) | **spiderweb** |
+|---|---|---:|---:|
+| static-render | small (1k) | 2135 fps / 0.47 ms | **4317 fps / 0.23 ms** |
+| static-render | medium (5k) | 1409 fps / 0.70 ms | **5263 fps / 0.19 ms** |
+| dynamic-layout | small | 68 fps / 14.8 ms | **86 fps / 11.6 ms** |
+| dynamic-layout | medium | 15.9 fps / 62.9 ms | **16.9 fps / 59.3 ms** |
+
+Honest reading: static rendering is now **3.7x** Pixi at medium (it used to be 0.78x,
+i.e. behind). Dynamic scenes are dominated by the engine's own tick (≈50-60 ms at
+medium on this machine), so the renderer's share is small and the gap stays single
+digit — the edge change removes renderer work, it cannot remove core work.
 
 ## GPU buffer lifecycle (a bug worth remembering)
 

@@ -53,13 +53,43 @@ describe("spiderweb scene builder", () => {
     expect(s.nodeXyr[0]).toBe(0);
     expect(s.nodeXyr[3]).toBe(10); // second node x
     expect(s.edgeCount).toBe(1);
-    expect(s.edgeSeg[0]).toBe(10); // edge from node 1 x
-    expect(s.edgeSeg[2]).toBe(0); // to node 0 x
-    expect(s.edgeSeg[4]).toBeCloseTo(0.75, 6);
+    // The edge carries only its endpoint INDICES; positions live in the node array.
+    expect(Array.from(s.edgeEnds.slice(0, 2))).toEqual([1, 0]);
+    expect(s.edgeTopology).toBe(1);
     // square => 2 triangles => 6 vertices
     expect(s.fillVertexCount).toBe(6);
     expect(s.strokeCount).toBe(4); // 4 outline segments
     expect(s.hardCount).toBe(0); // overlay off
+  });
+
+  it("keeps the edge index persistent until the topology changes", () => {
+    const b = new SceneBuilder();
+    const edges: EdgeView[] = [{ id: 0, source: 0, target: 1, weight: 1 }];
+    const a = b.build(frame([node(0, 0, 0), node(1, 10, 0)], edges, []), DEFAULT_THEME, false, 1, 0.75, 0.9);
+    const topo = a.edgeTopology;
+    // Only node positions moved: same topology, so the index list is not rewritten.
+    const moved = b.build(frame([node(0, 5, 5), node(1, 20, 5)], edges, []), DEFAULT_THEME, false, 1, 0.75, 0.9);
+    expect(moved.edgeTopology).toBe(topo);
+    expect(Array.from(moved.edgeEnds.slice(0, 2))).toEqual([0, 1]);
+    // Reversed endpoints are a different topology.
+    const reversed = b.build(
+      frame([node(0, 5, 5), node(1, 20, 5)], [{ id: 1, source: 1, target: 0, weight: 1 }], []),
+      DEFAULT_THEME,
+      false,
+      1,
+      0.75,
+      0.9
+    );
+    expect(reversed.edgeTopology).toBeGreaterThan(topo);
+  });
+
+  it("bumps the content revision on every build", () => {
+    const b = new SceneBuilder();
+    const a = b.build(frame([node(0, 0, 0)], [], []), DEFAULT_THEME, false, 1, 0.75, 0.9);
+    // The builder reuses one output object, so capture the number before rebuilding.
+    const firstRevision = a.revision;
+    const c = b.build(frame([node(0, 0, 0)], [], []), DEFAULT_THEME, false, 1, 0.75, 0.9);
+    expect(c.revision).toBeGreaterThan(firstRevision);
   });
 
   it("adds hard-boundary segments only when the overlay is on", () => {

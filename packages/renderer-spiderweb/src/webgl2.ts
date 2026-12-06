@@ -92,6 +92,57 @@ void main() {
 }
 `;
 
+/**
+ * Indexed edges on WebGL2: the instance carries only (source, target) and the node
+ * positions are fetched from an RGBA32F texture. WebGL2 has no storage buffers, and
+ * a texture is the cheapest portable way to read node data in a vertex shader.
+ * Result: the edge batch is uploaded once per topology change, not every frame.
+ */
+const EDGE_VERT = COMMON_VERT_HEADER + `
+uniform sampler2D uNodes;
+uniform int uTexW;
+uniform float uHalfPx;
+uniform vec4 uEdgeColor;
+layout(location = 0) in vec2 aCorner;
+layout(location = 1) in uint aSrc;
+layout(location = 2) in uint aDst;
+out float vSide;
+flat out vec4 vColor;
+vec2 nodePos(uint idx) {
+  ivec2 texel = ivec2(int(idx) % uTexW, int(idx) / uTexW);
+  return texelFetch(uNodes, texel, 0).xy;
+}
+void main() {
+  vec2 a = nodePos(aSrc);
+  vec2 b = nodePos(aDst);
+  vec2 dir = b - a;
+  float len = length(dir);
+  if (len < 1e-6) { dir = vec2(1.0, 0.0); len = 1.0; }
+  dir = dir / len;
+  vec2 nrm = vec2(-dir.y, dir.x);
+  float hw = uHalfPx / max(uZoom, 1e-6);
+  vec2 ext = dir * hw;
+  float t = (aCorner.x + 1.0) * 0.5;
+  vec2 p = mix(a - ext, b + ext, t) + nrm * (aCorner.y * hw);
+  gl_Position = vec4(toClip(p), 0.0, 1.0);
+  vSide = aCorner.y;
+  vColor = uEdgeColor;
+}
+`;
+
+const EDGE_FRAG = `#version 300 es
+precision highp float;
+in float vSide;
+flat in vec4 vColor;
+out vec4 outColor;
+void main() {
+  float fw = max(fwidth(vSide), 1e-5);
+  float a = 1.0 - smoothstep(1.0 - fw, 1.0, abs(vSide));
+  if (a <= 0.0) { discard; }
+  outColor = vec4(vColor.rgb, vColor.a * a);
+}
+`;
+
 const FILL_VERT = COMMON_VERT_HEADER + `
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in uint aColor;
@@ -116,6 +167,11 @@ interface Program {
   uClip: WebGLUniformLocation | null;
   uSize: WebGLUniformLocation | null;
   uZoom: WebGLUniformLocation | null;
+  /** Edge program only. */
+  uNodes?: WebGLUniformLocation | null;
+  uTexW?: WebGLUniformLocation | null;
+  uHalfPx?: WebGLUniformLocation | null;
+  uEdgeColor?: WebGLUniformLocation | null;
 }
 
 function compile(gl: WebGL2RenderingContext, vert: string, frag: string, label: string): Program {
@@ -145,6 +201,10 @@ function compile(gl: WebGL2RenderingContext, vert: string, frag: string, label: 
     uClip: gl.getUniformLocation(program, "uClip"),
     uSize: gl.getUniformLocation(program, "uSize"),
     uZoom: gl.getUniformLocation(program, "uZoom"),
+    uNodes: gl.getUniformLocation(program, "uNodes"),
+    uTexW: gl.getUniformLocation(program, "uTexW"),
+    uHalfPx: gl.getUniformLocation(program, "uHalfPx"),
+    uEdgeColor: gl.getUniformLocation(program, "uEdgeColor"),
   };
 }
 
@@ -154,7 +214,18 @@ export class WebGl2Backend {
   private readonly canvas: HTMLCanvasElement;
   private readonly nodeProgram: Program;
   private readonly segProgram: Program;
+  private readonly edgeProgram: Program;
   private readonly fillProgram: Program;
+  /** Node positions for the indexed edge shader (RGBA32F, texelFetch). */
+  private nodeTex: WebGLTexture | null = null;
+  private nodeTexW = 1024;
+  private nodeTexH = 0;
+  private nodeScratch = new Float32Array(0);
+  /** Scene revision already resident in the GPU objects (skip uploads when equal). */
+  private uploadedRevision = -1;
+  private uploadedEdgeTopology = -1;
+  private edgeIndexBuffer: WebGLBuffer | null = null;
+  private edgeIndexCount = 0;
   private readonly quadBuffer: WebGLBuffer;
   private buffers = new Map<string, WebGLBuffer>();
   private drawCalls = 0;
@@ -166,6 +237,7 @@ export class WebGl2Backend {
     this.canvas = canvas;
     this.nodeProgram = compile(gl, NODE_VERT, NODE_FRAG, "node");
     this.segProgram = compile(gl, SEG_VERT, SEG_FRAG, "segment");
+    this.edgeProgram = compile(gl, EDGE_VERT, EDGE_FRAG, "edge");
     this.fillProgram = compile(gl, FILL_VERT, FILL_FRAG, "fill");
     this.quadBuffer = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
@@ -219,8 +291,22 @@ export class WebGl2Backend {
     return buf;
   }
 
-  draw(scene: SceneLike, background: readonly [number, number, number, number], uniforms: UniformData): void {
+  /**
+   * Draw one frame.
+   *
+   * `upload: false` = the scene arrays are unchanged (camera-only redraw): no
+   * bufferData for fills/strokes/nodes and no node-texture refresh. The persistent
+   * GL objects already hold exactly this geometry.
+   */
+  draw(
+    scene: SceneLike,
+    background: readonly [number, number, number, number],
+    uniforms: UniformData,
+    opts: { readonly upload?: boolean } = {}
+  ): void {
     const gl = this.gl;
+    const upload = opts.upload !== false;
+    if (upload) this.uploadedRevision = scene.revision;
     gl.clearColor(background[0], background[1], background[2], background[3]);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(null);
@@ -239,50 +325,54 @@ export class WebGl2Backend {
       gl.useProgram(p.program);
       setUniforms(p);
       const verts = scene.fillVertexCount;
-      const data = new Float32Array(verts * 3);
-      const u = new Uint32Array(data.buffer);
-      for (let i = 0; i < verts; i++) {
-        data[i * 3] = scene.fillXy[i * 2];
-        data[i * 3 + 1] = scene.fillXy[i * 2 + 1];
-        u[i * 3 + 2] = scene.fillColor[i];
+      let buf = this.buffers.get("fill") ?? null;
+      if (upload) {
+        const data = new Float32Array(verts * 3);
+        const u = new Uint32Array(data.buffer);
+        for (let i = 0; i < verts; i++) {
+          data[i * 3] = scene.fillXy[i * 2];
+          data[i * 3 + 1] = scene.fillXy[i * 2 + 1];
+          u[i * 3 + 2] = scene.fillColor[i];
+        }
+        buf = this.upload("fill", data, verts * 3);
       }
-      const buf = this.upload("fill", data, verts * 3);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf!);
+      gl.vertexAttribDivisor(0, 0);
+      gl.vertexAttribDivisor(1, 0);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 0);
-      gl.vertexAttribDivisor(0, 0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 12, 8);
-      gl.vertexAttribDivisor(1, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.drawArrays(gl.TRIANGLES, 0, verts);
       draws++;
     }
 
-    // ---- strokes / edges / hard boundaries share the segment program ----
+    // ---- strokes / hard boundaries share the segment program ----
     const drawSegments = (count: number, segs: Float32Array, colors: Uint32Array, name: string): void => {
       if (count === 0) return;
       const p = this.segProgram;
       gl.useProgram(p.program);
       setUniforms(p);
-      const data = new Float32Array(count * 8);
-      const u = new Uint32Array(data.buffer);
-      for (let i = 0; i < count; i++) {
-        const b = i * 8;
-        data[b] = segs[i * 5];
-        data[b + 1] = segs[i * 5 + 1];
-        data[b + 2] = segs[i * 5 + 2];
-        data[b + 3] = segs[i * 5 + 3];
-        data[b + 4] = segs[i * 5 + 4];
-        u[b + 5] = colors[i];
-      }
-      // corner buffer (divisor 0)
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.vertexAttribDivisor(0, 0);
-      // instance buffer (divisor 1)
-      const buf = this.upload(name, data, count * 8);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      let buf = this.buffers.get(name) ?? null;
+      if (upload) {
+        const data = new Float32Array(count * 8);
+        const u = new Uint32Array(data.buffer);
+        for (let i = 0; i < count; i++) {
+          const b = i * 8;
+          data[b] = segs[i * 5];
+          data[b + 1] = segs[i * 5 + 1];
+          data[b + 2] = segs[i * 5 + 2];
+          data[b + 3] = segs[i * 5 + 3];
+          data[b + 4] = segs[i * 5 + 4];
+          u[b + 5] = colors[i];
+        }
+        buf = this.upload(name, data, count * 8);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf!);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0);
       gl.vertexAttribDivisor(1, 1);
@@ -297,28 +387,31 @@ export class WebGl2Backend {
     };
 
     drawSegments(scene.strokeCount, scene.strokeSeg, scene.strokeColor, "strokes");
-    drawSegments(scene.edgeCount, scene.edgeSeg, scene.edgeColor, "edges");
 
-    // ---- nodes ----
+    // ---- nodes (also refresh the position texture the edge shader reads) ----
     if (scene.nodeCount > 0) {
       const p = this.nodeProgram;
       gl.useProgram(p.program);
       setUniforms(p);
       const count = scene.nodeCount;
-      const data = new Float32Array(count * 4);
-      const u = new Uint32Array(data.buffer);
-      for (let i = 0; i < count; i++) {
-        data[i * 4] = scene.nodeXyr[i * 3];
-        data[i * 4 + 1] = scene.nodeXyr[i * 3 + 1];
-        data[i * 4 + 2] = scene.nodeXyr[i * 3 + 2];
-        u[i * 4 + 3] = scene.nodeColor[i];
+      let buf = this.buffers.get("nodes") ?? null;
+      if (upload) {
+        const data = new Float32Array(count * 4);
+        const u = new Uint32Array(data.buffer);
+        for (let i = 0; i < count; i++) {
+          data[i * 4] = scene.nodeXyr[i * 3];
+          data[i * 4 + 1] = scene.nodeXyr[i * 3 + 1];
+          data[i * 4 + 2] = scene.nodeXyr[i * 3 + 2];
+          u[i * 4 + 3] = scene.nodeColor[i];
+        }
+        buf = this.upload("nodes", data, count * 4);
+        this.uploadNodeTexture(scene, count);
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.vertexAttribDivisor(0, 0);
-      const buf = this.upload("nodes", data, count * 4);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf!);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 16, 0);
       gl.vertexAttribDivisor(1, 1);
@@ -329,8 +422,85 @@ export class WebGl2Backend {
       draws++;
     }
 
+    // ---- edges: index-only instance buffer, positions from the node texture ----
+    if (scene.edgeCount > 0 && this.nodeTex) {
+      const p = this.edgeProgram;
+      gl.useProgram(p.program);
+      setUniforms(p);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.nodeTex);
+      gl.uniform1i(p.uNodes ?? null, 0);
+      gl.uniform1i(p.uTexW ?? null, this.nodeTexW);
+      gl.uniform1f(p.uHalfPx ?? null, uniforms.edgeHalfPx ?? 0.75);
+      const packed = scene.edgeColorPacked >>> 0;
+      gl.uniform4f(
+        p.uEdgeColor ?? null,
+        (packed & 0xff) / 255,
+        ((packed >>> 8) & 0xff) / 255,
+        ((packed >>> 16) & 0xff) / 255,
+        ((packed >>> 24) & 0xff) / 255
+      );
+      if (!this.edgeIndexBuffer) this.edgeIndexBuffer = gl.createBuffer()!;
+      if (upload && (scene.edgeTopology !== this.uploadedEdgeTopology || this.edgeIndexCount !== scene.edgeCount)) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeIndexBuffer);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          scene.edgeEnds.subarray(0, scene.edgeCount * 2) as Uint32Array<ArrayBuffer>,
+          gl.DYNAMIC_DRAW
+        );
+        this.uploadedEdgeTopology = scene.edgeTopology;
+        this.edgeIndexCount = scene.edgeCount;
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeIndexBuffer);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 8, 0);
+      gl.vertexAttribDivisor(1, 1);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 8, 4);
+      gl.vertexAttribDivisor(2, 1);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, scene.edgeCount);
+      draws++;
+    }
+
     drawSegments(scene.hardCount, scene.hardSeg, scene.hardColor, "hard");
     this.drawCalls = draws;
+  }
+
+  /** Upload node positions as an RGBA32F texture for the indexed edge shader. */
+  private uploadNodeTexture(scene: SceneLike, count: number): void {
+    const gl = this.gl;
+    const w = this.nodeTexW;
+    const h = Math.max(1, Math.ceil(count / w));
+    if (!this.nodeTex) {
+      this.nodeTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.nodeTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.nodeTexH = 0;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.nodeTex);
+    const need = w * h * 4;
+    if (this.nodeScratch.length < need) this.nodeScratch = new Float32Array(need);
+    const data = this.nodeScratch;
+    data.fill(0, 0, need);
+    for (let i = 0; i < count; i++) {
+      data[i * 4] = scene.nodeXyr[i * 3];
+      data[i * 4 + 1] = scene.nodeXyr[i * 3 + 1];
+      data[i * 4 + 2] = scene.nodeXyr[i * 3 + 2];
+    }
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    if (this.nodeTexH !== h) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, data.subarray(0, need));
+      this.nodeTexH = h;
+    } else {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.FLOAT, data.subarray(0, need));
+    }
   }
 
   destroy(): void {
@@ -338,8 +508,11 @@ export class WebGl2Backend {
     for (const b of this.buffers.values()) gl.deleteBuffer(b);
     this.buffers.clear();
     gl.deleteBuffer(this.quadBuffer);
+    if (this.edgeIndexBuffer) gl.deleteBuffer(this.edgeIndexBuffer);
+    if (this.nodeTex) gl.deleteTexture(this.nodeTex);
     gl.deleteProgram(this.nodeProgram.program);
     gl.deleteProgram(this.segProgram.program);
+    gl.deleteProgram(this.edgeProgram.program);
     gl.deleteProgram(this.fillProgram.program);
     const lose = gl.getExtension("WEBGL_lose_context");
     lose?.loseContext();

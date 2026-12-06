@@ -71,6 +71,8 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
   private lastViewportKey = "";
   private lastThemeKey = "";
   private lastShowHard = false;
+  /** Scene revision already resident in the GPU buffers (-1 = nothing uploaded). */
+  private uploadedRevision = -1;
   private edgeHalfWidthPx = 0.75;
   private strokeHalfWidthPx = 0.9;
   private draggingId: number | null = null;
@@ -136,6 +138,7 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     this.builder.reset();
     this.lastVersion = -1;
     this.lastRegionKey = "";
+    this.uploadedRevision = -1;
     this.lastClusters = [];
     this.labelLayer?.clear();
     // Node ids live here (the GPU scene stores positions only, for bandwidth).
@@ -190,11 +193,22 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     this.lastScene = scene;
     this.hitDirty = true;
     const bg = parseColor(theme.background);
-    this.backend.draw(scene, [bg.r, bg.g, bg.b, 1], {
-      clip: [clip.sx, clip.sy, clip.tx, clip.ty],
-      size: [frame.viewport.width, frame.viewport.height],
-      zoom: frame.viewport.zoom,
-    });
+    // Only a new scene revision needs an upload; a camera-only redraw reuses the
+    // persistent buffers (the compute pass still reruns because culling depends on
+    // the camera).
+    const upload = scene.revision !== this.uploadedRevision;
+    this.backend.draw(
+      scene,
+      [bg.r, bg.g, bg.b, 1],
+      {
+        clip: [clip.sx, clip.sy, clip.tx, clip.ty],
+        size: [frame.viewport.width, frame.viewport.height],
+        zoom: frame.viewport.zoom,
+        edgeHalfPx: this.edgeHalfWidthPx,
+      },
+      { upload }
+    );
+    this.uploadedRevision = scene.revision;
     this.labelLayer?.draw(this.lastClusters, frame.viewport, theme);
     this.recordFrame(startedAt, 0, scene.nodeCount, scene.edgeCount, this.backend.lastDrawCalls);
   }
@@ -291,11 +305,19 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     const theme = this.effectiveTheme();
     const clip = clipTransformFor(this.viewport);
     const bg = parseColor(theme.background);
-    this.backend.draw(this.lastScene, [bg.r, bg.g, bg.b, 1], {
-      clip: [clip.sx, clip.sy, clip.tx, clip.ty],
-      size: [this.viewport.width, this.viewport.height],
-      zoom: this.viewport.zoom,
-    });
+    // Camera-only redraw: nothing to re-upload, the persistent buffers still hold
+    // this exact scene. The compute pass reruns inside draw() because clip changed.
+    this.backend.draw(
+      this.lastScene,
+      [bg.r, bg.g, bg.b, 1],
+      {
+        clip: [clip.sx, clip.sy, clip.tx, clip.ty],
+        size: [this.viewport.width, this.viewport.height],
+        zoom: this.viewport.zoom,
+        edgeHalfPx: this.edgeHalfWidthPx,
+      },
+      { upload: false }
+    );
     // Pan/zoom moves labels too, and the static fast path is bypassed here, so the
     // overlay must follow the camera.
     this.labelLayer?.draw(this.lastClusters, this.viewport, theme);

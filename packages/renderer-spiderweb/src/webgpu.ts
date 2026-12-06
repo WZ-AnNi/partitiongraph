@@ -16,7 +16,8 @@ struct Uniforms {
   clip: vec4<f32>,   // sx, sy, tx, ty  (world -> clip)
   size: vec2<f32>,   // CSS pixels
   zoom: f32,
-  _pad: f32,
+  edgeHalfPx: f32,   // edge pass only; ignored by the others
+  edgeColor: vec4<f32>, // edge pass only (unpacked RGBA)
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
@@ -158,10 +159,80 @@ fn prep(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 `;
 
+/**
+ * Indexed edge pipeline: one instance per edge carrying only (source, target) node
+ * indices. Positions are fetched from the node storage buffer, so a frame with an
+ * unchanged topology uploads nothing at all for edges.
+ */
+const EDGE_WGSL = `
+struct EParams {
+  clip: vec4<f32>,
+  size: vec2<f32>,
+  zoom: f32,
+  halfPx: f32,
+  color: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> ep: EParams;
+// Same buffer the node compute pass reads: vec4(x, y, radius, packedColorBits).
+@group(0) @binding(1) var<storage, read> nodes: array<vec4<f32>>;
+
+fn eQuadCorner(i: u32) -> vec2<f32> {
+  switch i {
+    case 0u: { return vec2<f32>(-1.0, -1.0); }
+    case 1u: { return vec2<f32>( 1.0, -1.0); }
+    case 2u: { return vec2<f32>( 1.0,  1.0); }
+    case 3u: { return vec2<f32>(-1.0, -1.0); }
+    case 4u: { return vec2<f32>( 1.0,  1.0); }
+    default: { return vec2<f32>(-1.0,  1.0); }
+  }
+}
+
+fn eToClip(p: vec2<f32>) -> vec2<f32> {
+  return vec2<f32>(p.x * ep.clip.x + ep.clip.z, p.y * ep.clip.y + ep.clip.w);
+}
+
+struct EOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) side: f32,
+  @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vsEdge(@builtin(vertex_index) vi: u32, @location(0) src: u32, @location(1) dst: u32) -> EOut {
+  let a = nodes[src].xy;
+  let b = nodes[dst].xy;
+  var dir = b - a;
+  var len = length(dir);
+  if (len < 1e-6) { dir = vec2<f32>(1.0, 0.0); len = 1.0; }
+  dir = dir / len;
+  let nrm = vec2<f32>(-dir.y, dir.x);
+  let hw = ep.halfPx / max(ep.zoom, 1e-6);
+  let ext = dir * hw;
+  let c = eQuadCorner(vi);
+  let t = (c.x + 1.0) * 0.5;
+  let p = mix(a - ext, b + ext, t) + nrm * (c.y * hw);
+  var o: EOut;
+  o.pos = vec4<f32>(eToClip(p), 0.0, 1.0);
+  o.side = c.y;
+  o.color = ep.color;
+  return o;
+}
+
+@fragment
+fn fsEdge(ino: EOut) -> @location(0) vec4<f32> {
+  let fw = max(fwidth(ino.side), 1e-5);
+  let a = 1.0 - smoothstep(1.0 - fw, 1.0, abs(ino.side));
+  if (a <= 0.0) { discard; }
+  return vec4<f32>(ino.color.rgb, ino.color.a * a);
+}
+`;
+
 export interface UniformData {
   readonly clip: readonly [number, number, number, number];
   readonly size: readonly [number, number];
   readonly zoom: number;
+  /** Screen-space half width of an edge in CSS pixels (default 0.75). */
+  readonly edgeHalfPx?: number;
 }
 
 export interface SceneLike {
@@ -169,8 +240,10 @@ export interface SceneLike {
   readonly nodeXyr: Float32Array;
   readonly nodeColor: Uint32Array;
   readonly edgeCount: number;
-  readonly edgeSeg: Float32Array;
-  readonly edgeColor: Uint32Array;
+  readonly edgeEnds: Uint32Array;
+  readonly edgeColorPacked: number;
+  readonly edgeTopology: number;
+  readonly revision: number;
   readonly fillVertexCount: number;
   readonly fillXy: Float32Array;
   readonly fillColor: Uint32Array;
@@ -200,11 +273,13 @@ export class WebGpuBackend {
   private readonly canvas: HTMLCanvasElement;
 
   private readonly uniformBuffer: GPUBuffer;
-  private readonly uniformScratch = new Float32Array(8);
+  /** clip(4) + size(2) + zoom + edgeHalfPx + edgeColor(4) = 12 floats. */
+  private readonly uniformScratch = new Float32Array(12);
   private readonly cullParams: GPUBuffer;
   private readonly cullScratch = new Float32Array(8);
 
   private readonly nodePipeline: GPURenderPipeline;
+  private readonly edgePipeline: GPURenderPipeline;
   private readonly segPipeline: GPURenderPipeline;
   private readonly fillPipeline: GPURenderPipeline;
   private readonly prepPipeline: GPUComputePipeline;
@@ -214,6 +289,11 @@ export class WebGpuBackend {
   private readonly fillBind: GPUBindGroup;
   private prepBind: GPUBindGroup | null = null;
   private prepBindKey = "";
+  private edgeBind: GPUBindGroup | null = null;
+  private edgeBindKey = "";
+  /** Last uploaded edge topology generation (0 = never) and the slot that holds it. */
+  private uploadedEdgeTopology = -1;
+  private uploadedEdgeSlotGen = -1;
 
   private readonly slots = new Map<string, Slot>();
   /** Replaced buffers: destroyed only at teardown, never while a submit may use them. */
@@ -228,7 +308,8 @@ export class WebGpuBackend {
     this.device = device;
     this.context = context;
     this.canvas = canvas;
-    this.uniformBuffer = device.createBuffer({ size: 32, usage: U_UNIFORM });
+    // 48 bytes: clip(16) + size(8) + zoom(4) + edgeHalfPx(4) + edgeColor(16).
+    this.uniformBuffer = device.createBuffer({ size: 48, usage: U_UNIFORM });
     this.cullParams = device.createBuffer({ size: 32, usage: U_UNIFORM });
 
     const module = device.createShaderModule({ label: "spiderweb", code: RENDER_WGSL });
@@ -255,6 +336,16 @@ export class WebGpuBackend {
         { shaderLocation: 2, offset: 20, format: "uint32" },
       ],
     };
+    // Edge instances carry ONLY the two node indices (8 bytes): positions come from
+    // the node storage buffer, so the edge batch has no per-frame upload.
+    const edgeInstances: GPUVertexBufferLayout = {
+      arrayStride: 8,
+      stepMode: "instance",
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: "uint32" },
+        { shaderLocation: 1, offset: 4, format: "uint32" },
+      ],
+    };
     const fillVertices: GPUVertexBufferLayout = {
       arrayStride: 12,
       stepMode: "vertex",
@@ -274,6 +365,12 @@ export class WebGpuBackend {
       layout: "auto",
       vertex: { module, entryPoint: "vsSeg", buffers: [segInstances] },
       fragment: { module, entryPoint: "fsSeg", targets: [target] },
+      primitive: { topology: "triangle-list" },
+    });
+    this.edgePipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: device.createShaderModule({ label: "spiderweb-edges", code: EDGE_WGSL }), entryPoint: "vsEdge", buffers: [edgeInstances] },
+      fragment: { module: device.createShaderModule({ label: "spiderweb-edges", code: EDGE_WGSL }), entryPoint: "fsEdge", targets: [target] },
       primitive: { topology: "triangle-list" },
     });
     this.fillPipeline = device.createRenderPipeline({
@@ -352,7 +449,22 @@ export class WebGpuBackend {
     return arr;
   }
 
-  draw(scene: SceneLike, background: readonly [number, number, number, number], uniforms: UniformData): void {
+  /**
+   * Draw one frame.
+   *
+   * `upload: false` means "the scene arrays are the same objects as last time"
+   * (camera-only redraw). Then no vertex/index data is re-sent: the persistent GPU
+   * buffers are reused and only the uniforms + the node compute pass rerun, because
+   * culling depends on the camera. This is what turns a static/pan frame from a full
+   * graph upload into a handful of draws.
+   */
+  draw(
+    scene: SceneLike,
+    background: readonly [number, number, number, number],
+    uniforms: UniformData,
+    opts: { readonly upload?: boolean } = {}
+  ): void {
+    const upload = opts.upload !== false;
     const u = this.uniformScratch;
     u[0] = uniforms.clip[0];
     u[1] = uniforms.clip[1];
@@ -361,50 +473,77 @@ export class WebGpuBackend {
     u[4] = uniforms.size[0];
     u[5] = uniforms.size[1];
     u[6] = uniforms.zoom;
-    u[7] = 0;
+    u[7] = uniforms.edgeHalfPx ?? 0.75;
+    const packed = scene.edgeColorPacked >>> 0;
+    u[8] = (packed & 0xff) / 255;
+    u[9] = ((packed >>> 8) & 0xff) / 255;
+    u[10] = ((packed >>> 16) & 0xff) / 255;
+    u[11] = ((packed >>> 24) & 0xff) / 255;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, u);
 
-    // ---- upload raw world data (one buffer per primitive kind) ----
+    // ---- node raw buffer (x, y, radius, packed colour) ----
     const n = scene.nodeCount;
-    const raw = this.stage("raw", n * 4);
-    const rawU = new Uint32Array(raw.buffer);
-    for (let i = 0; i < n; i++) {
-      raw[i * 4] = scene.nodeXyr[i * 3];
-      raw[i * 4 + 1] = scene.nodeXyr[i * 3 + 1];
-      raw[i * 4 + 2] = scene.nodeXyr[i * 3 + 2];
-      rawU[i * 4 + 3] = scene.nodeColor[i];
-    }
     const rawSlot = this.slot("raw", Math.max(16, n * 16), U_RAW);
-    if (n > 0) {
+    if (upload && n > 0) {
+      const raw = this.stage("raw", n * 4);
+      const rawU = new Uint32Array(raw.buffer);
+      for (let i = 0; i < n; i++) {
+        raw[i * 4] = scene.nodeXyr[i * 3];
+        raw[i * 4 + 1] = scene.nodeXyr[i * 3 + 1];
+        raw[i * 4 + 2] = scene.nodeXyr[i * 3 + 2];
+        rawU[i * 4 + 3] = scene.nodeColor[i];
+      }
       // Exact-length view: pass the WHOLE view so the write size equals its byte length
       // (this Chrome build rejects the explicit size overload).
       this.device.queue.writeBuffer(rawSlot.buffer, 0, raw.subarray(0, n * 4));
     }
     const instSlot = this.slot("inst", Math.max(16, n * 16), U_INSTANCE);
 
-    const seg = this.stage("seg", Math.max(scene.edgeCount, scene.strokeCount, scene.hardCount) * 8);
+    // ---- edge index buffer: uploaded only when the TOPOLOGY changed ----
+    const m = scene.edgeCount;
+    let edgeSlot: Slot | null = null;
+    if (m > 0) {
+      edgeSlot = this.slot("edgeIdx", Math.max(16, m * 8), U_INSTANCE);
+      if (
+        upload &&
+        (scene.edgeTopology !== this.uploadedEdgeTopology || edgeSlot.generation !== this.uploadedEdgeSlotGen)
+      ) {
+        this.device.queue.writeBuffer(
+          edgeSlot.buffer,
+          0,
+          scene.edgeEnds.subarray(0, m * 2) as Uint32Array<ArrayBuffer>
+        );
+        this.uploadedEdgeTopology = scene.edgeTopology;
+        this.uploadedEdgeSlotGen = edgeSlot.generation;
+      }
+    }
+
+    // ---- region outlines / hard boundaries (world-space segments, small) ----
+    const seg = this.stage("seg", Math.max(scene.strokeCount, scene.hardCount) * 8);
     const segU = new Uint32Array(seg.buffer);
     const writeSeg = (count: number, data: Float32Array, color: Uint32Array, name: string): Slot => {
       const slot = this.slot(name, Math.max(16, count * 32), U_INSTANCE);
-      for (let i = 0; i < count; i++) {
-        const b = i * 8;
-        seg[b] = data[i * 5];
-        seg[b + 1] = data[i * 5 + 1];
-        seg[b + 2] = data[i * 5 + 2];
-        seg[b + 3] = data[i * 5 + 3];
-        seg[b + 4] = data[i * 5 + 4];
-        segU[b + 5] = color[i];
+      if (upload && count > 0) {
+        for (let i = 0; i < count; i++) {
+          const b = i * 8;
+          seg[b] = data[i * 5];
+          seg[b + 1] = data[i * 5 + 1];
+          seg[b + 2] = data[i * 5 + 2];
+          seg[b + 3] = data[i * 5 + 3];
+          seg[b + 4] = data[i * 5 + 4];
+          segU[b + 5] = color[i];
+        }
+        this.device.queue.writeBuffer(slot.buffer, 0, seg.subarray(0, count * 8));
       }
-      if (count > 0) this.device.queue.writeBuffer(slot.buffer, 0, seg.subarray(0, count * 8));
       return slot;
     };
-    const edgeSlot = writeSeg(scene.edgeCount, scene.edgeSeg, scene.edgeColor, "edges");
     const strokeSlot = writeSeg(scene.strokeCount, scene.strokeSeg, scene.strokeColor, "strokes");
     const hardSlot = writeSeg(scene.hardCount, scene.hardSeg, scene.hardColor, "hard");
 
+    // ---- region fills ----
     const fv = scene.fillVertexCount;
     const fillSlot = this.slot("fills", Math.max(16, fv * 12), U_INSTANCE);
-    if (fv > 0) {
+    if (upload && fv > 0) {
       const fill = this.stage("fill", fv * 3);
       const fillU = new Uint32Array(fill.buffer);
       for (let i = 0; i < fv; i++) {
@@ -415,7 +554,7 @@ export class WebGpuBackend {
       this.device.queue.writeBuffer(fillSlot.buffer, 0, fill.subarray(0, fv * 3));
     }
 
-    // ---- compute pass: transform + cull nodes on the GPU ----
+    // ---- compute pass: transform + cull nodes on the GPU (always; camera may move) ----
     const cp = this.cullScratch;
     const cpU = new Uint32Array(cp.buffer);
     cpU[0] = n;
@@ -435,6 +574,18 @@ export class WebGpuBackend {
         ],
       });
       this.prepBindKey = key;
+    }
+
+    // Edge bind group also depends on the raw buffer identity (storage binding).
+    if (m > 0 && (!this.edgeBind || this.edgeBindKey !== rawSlot.generation.toString())) {
+      this.edgeBind = this.device.createBindGroup({
+        layout: this.edgePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuffer } },
+          { binding: 1, resource: { buffer: rawSlot.buffer } },
+        ],
+      });
+      this.edgeBindKey = rawSlot.generation.toString();
     }
 
     const encoder = this.device.createCommandEncoder({ label: "spiderweb" });
@@ -470,11 +621,11 @@ export class WebGpuBackend {
       render.draw(6, scene.strokeCount);
       draws++;
     }
-    if (scene.edgeCount > 0) {
-      render.setPipeline(this.segPipeline);
-      render.setBindGroup(0, this.segBind);
+    if (m > 0 && edgeSlot && this.edgeBind) {
+      render.setPipeline(this.edgePipeline);
+      render.setBindGroup(0, this.edgeBind);
       render.setVertexBuffer(0, edgeSlot.buffer);
-      render.draw(6, scene.edgeCount);
+      render.draw(6, m);
       draws++;
     }
     if (n > 0) {

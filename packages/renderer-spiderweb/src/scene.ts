@@ -27,9 +27,16 @@ export interface SceneArrays {
   nodeColor: Uint32Array;
 
   edgeCount: number;
-  /** (x0, y0, x1, y1, halfWidthPx) per visible edge. */
-  edgeSeg: Float32Array;
-  edgeColor: Uint32Array;
+  /**
+   * Interleaved (source, target) **node array indices** per edge. Positions are not
+   * duplicated here: the vertex shader reads them from the node buffer. Keeping only
+   * the topology is what makes the edge index persistent and upload-free per frame.
+   */
+  edgeEnds: Uint32Array;
+  /** Packed RGBA applied to every edge (a single uniform in the edge shader). */
+  edgeColorPacked: number;
+  /** Bumped only when `edgeEnds` (the topology) actually changed. */
+  edgeTopology: number;
 
   /** Region fill: interleaved (x, y) per triangle vertex. */
   fillVertexCount: number;
@@ -43,6 +50,9 @@ export interface SceneArrays {
   hardCount: number;
   hardSeg: Float32Array;
   hardColor: Uint32Array;
+
+  /** Monotonic content revision: bumped on every build that changed any array. */
+  revision: number;
 
   /** Node positions as (x, y) for the hit grid. */
   hitCount: number;
@@ -81,8 +91,11 @@ function growU32(current: Uint32Array, needed: number) {
 export class SceneBuilder {
   private nodeXyr: Float32Array = new Float32Array(0);
   private nodeColor: Uint32Array = new Uint32Array(0);
-  private edgeSeg: Float32Array = new Float32Array(0);
-  private edgeColor: Uint32Array = new Uint32Array(0);
+  private edgeEnds: Uint32Array = new Uint32Array(0);
+  /** FNV-1a signature of the edge topology; a match means no index rewrite/upload. */
+  private edgeSig = -1;
+  private edgeTopology = 0;
+  private revision = 0;
   private fillXy: Float32Array = new Float32Array(0);
   private fillColor: Uint32Array = new Uint32Array(0);
   private strokeSeg: Float32Array = new Float32Array(0);
@@ -95,7 +108,7 @@ export class SceneBuilder {
   private readonly regionCache = new Map<number, CachedRegion>();
   private readonly out: SceneArrays = {
     nodeCount: 0, nodeXyr: this.nodeXyr, nodeColor: this.nodeColor,
-    edgeCount: 0, edgeSeg: this.edgeSeg, edgeColor: this.edgeColor,
+    edgeCount: 0, edgeEnds: this.edgeEnds, edgeColorPacked: 0, edgeTopology: 0, revision: 0,
     fillVertexCount: 0, fillXy: this.fillXy, fillColor: this.fillColor,
     strokeCount: 0, strokeSeg: this.strokeSeg, strokeColor: this.strokeColor,
     hardCount: 0, hardSeg: this.hardSeg, hardColor: this.hardColor,
@@ -140,29 +153,34 @@ export class SceneBuilder {
       this.hitId[i] = nd.id;
     }
 
-    // --- edges ---
+    // --- edges: persistent topology, no per-frame edge vertex build ---
+    //
+    // An edge contributes exactly two integers (its endpoint node indices). The
+    // positions come from the node buffer in the vertex shader, so a frame whose
+    // topology is unchanged uploads **zero** edge bytes and touches no per-edge
+    // float math on the CPU. Only a topology change rewrites (and re-uploads) the
+    // index list. That is the "persistent edge index" this renderer was missing.
     const edges = frame.edges;
     const m = edges.length;
-    this.edgeSeg = growF32(this.edgeSeg, m * 5);
-    this.edgeColor = growU32(this.edgeColor, m);
-    const edgeCol = withAlpha(parseColor(theme.edgeColor), theme.edgeOpacity);
-    const edgePacked = packRGBA(edgeCol);
+    this.edgeEnds = growU32(this.edgeEnds, m * 2);
+    // FNV-1a over (source, target): a mismatch means the list must be rebuilt.
+    let sig = 0x811c9dc5;
     for (let e = 0; e < m; e++) {
       const ed = edges[e];
-      const s = nodes[ed.source];
-      const t = nodes[ed.target];
-      if (!s || !t) {
-        this.edgeSeg[e * 5 + 4] = 0; // zero width => dropped by the shader
-        this.edgeColor[e] = 0;
-        continue;
-      }
-      this.edgeSeg[e * 5] = s.x;
-      this.edgeSeg[e * 5 + 1] = s.y;
-      this.edgeSeg[e * 5 + 2] = t.x;
-      this.edgeSeg[e * 5 + 3] = t.y;
-      this.edgeSeg[e * 5 + 4] = edgeHalfWidthPx;
-      this.edgeColor[e] = edgePacked;
+      sig = Math.imul(sig ^ (ed.source | 0), 16777619) >>> 0;
+      sig = Math.imul(sig ^ (ed.target | 0), 16777619) >>> 0;
     }
+    if (sig !== this.edgeSig) {
+      for (let e = 0; e < m; e++) {
+        this.edgeEnds[e * 2] = edges[e].source;
+        this.edgeEnds[e * 2 + 1] = edges[e].target;
+      }
+      this.edgeSig = sig;
+      this.edgeTopology++;
+    }
+    // Unused here (the shader takes the colour as a uniform) but kept for symmetry is
+    // not needed: edgeHalfWidthPx is likewise a uniform.
+    void edgeHalfWidthPx;
 
     // --- regions: fills + outlines (+ hard boundaries) ---
     const regions = frame.regions;
@@ -235,8 +253,10 @@ export class SceneBuilder {
     this.out.nodeXyr = this.nodeXyr;
     this.out.nodeColor = this.nodeColor;
     this.out.edgeCount = m;
-    this.out.edgeSeg = this.edgeSeg;
-    this.out.edgeColor = this.edgeColor;
+    this.out.edgeEnds = this.edgeEnds;
+    this.out.edgeColorPacked = packRGBA(withAlpha(parseColor(theme.edgeColor), theme.edgeOpacity));
+    this.out.edgeTopology = this.edgeTopology;
+    this.out.revision = ++this.revision;
     this.out.fillVertexCount = fv;
     this.out.fillXy = this.fillXy;
     this.out.fillColor = this.fillColor;
