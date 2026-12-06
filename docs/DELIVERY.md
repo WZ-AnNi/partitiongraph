@@ -93,11 +93,13 @@ test — all green.
 Stated plainly rather than glossed over:
 
 1. **Scales above 50,000 nodes in the browser.** Small (1k), medium (5k), large (20k)
-   and xlarge (50k) are now measured for both renderers (`bench-results/browser-large.json`,
-   `browser-xlarge.json`, see `docs/performance.md` §6.0). The `stress` scale
-   (100k nodes / 500k edges) is not: one frame is predicted to take multiple seconds,
-   and a 60-frame measurement window is not a meaningful instrument at that size.
-   This is stated as unknown rather than extrapolated.
+   and xlarge (50k) are measured in the browser for both renderers
+   (`bench-results/browser-large.json`, `browser-xlarge.json`, §6.0). The `stress`
+   scale (100k nodes / 500k edges / 500 clusters) is measured **in Node**: dataset
+   generation 1.0 s, then **6.2-6.7 s per steady-state frame** (node forces 2.6-3.1 s,
+   region pipeline 3.2-3.5 s), with all 500 regions valid. The browser number is not
+   claimed, because at 6 s/frame a 60-frame throughput window is meaningless and the
+   GPU upload of 500k edges is not the constraint the measurement would be about.
 2. **GPU-side frame timing is measured for Spiderweb only.** Its WebGPU path uses
    `timestamp-query` (compute pass opens the span, render pass closes it) and reports
    `RendererStats.gpuFrameMs`: **0.085 ms** for a full 2,000-node frame against

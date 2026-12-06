@@ -276,10 +276,26 @@ other — the difference between renderers is now a rounding error on a frame th
   PixiJS's grows with the graph (0.88 -> 7.86 ms). The `large` run is the one sample
   where the ratio flattens, consistent with the ±30% run-to-run variance noted in §6.1;
   the ordering never changes.
-- **Above xlarge remains unmeasured** (the `stress` scale is 100,000 / 500,000 /
-  500): generating the dataset is fine, but a single frame at that size is predicted
-  to be multi-second and the browser harness is not the right instrument. This is
-  still stated as unknown rather than extrapolated.
+- **`stress` (100,000 nodes / 500,000 edges / 500 clusters) is now measured — in
+  Node, not the browser**, because a single frame is far too slow for the browser
+  harness's 60-frame window (the browser would also add GPU upload of 500k edges,
+  which is not the constraint here):
+
+  | step | measured |
+  |---|---:|
+  | dataset generation | 1.0 s |
+  | frame 1 (cold, 8 JIT passes behind) | **10.5 s** |
+  | frame 2 (steady) | **6.2 s** |
+  | frame 3 (steady) | **6.7 s** |
+  | of which node forces | 2.6-3.1 s |
+  | of which region pipeline | 3.2-3.5 s |
+  | regions / validity | 500 regions, **valid** |
+
+  So "multi-second per frame" is confirmed rather than guessed, and the split is
+  roughly half force simulation, half region pipeline. The renderer is irrelevant at
+  this size. **Not measured in the browser**: the renderer would have to upload
+  500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
+  meaningful throughput number.
 
 ## 6.1 Run-to-run variance (important caveat)
 
