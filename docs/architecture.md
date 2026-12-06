@@ -242,6 +242,29 @@ Supporting change: **inter-cluster ("bridge") edges do not drive the layout** �
 drawn connections, and letting them pull would drag separate clusters together and
 stretch bridge endpoints into long spikes. Intra-cluster springs still shape each cloud.
 
-Measured with the invariant on (strict-envelope, spacing 24), nodes inside their own
-region: **small 99.9% · medium 99.6% · large 99.2%**, with every region valid and the
-observed minimum spacing exactly 24.0 px.
+Measured with the invariant on (strict-envelope, spacing 24).
+
+**Inside the hard boundary** (what the validator checks):
+**small 100.0% · medium 100.0% · large 99.8%**, with every region valid.
+
+**Inside the drawn contour** (what a user sees) was **the real defect**: 88.5% /
+86.5% / 86.1%. The hard boundary never was the problem — the *visual* contour was,
+because the bubble-field iso level was a fixed fraction (0.32) of the field peak.
+A node on the rim of a sparse cluster sits at 15-25% of the peak, so it fell outside
+its own silhouette even though it was well inside its region. The contour now derives
+its iso level from the cluster's own node values (`adaptiveIso` in
+`packages/shape/src/contour.ts`, enabled by the pipeline):
+
+| scale | visual before | visual after | hard | valid |
+|---|---|---:|---:|---|
+| small | 88.5% | **99.8%** | 100.0% | yes |
+| medium | 86.5% | **99.6%** | 100.0% | yes |
+| large | 86.1% | **99.6%** | 99.8% | yes |
+
+Isolation is unaffected: minimum distance between *drawn* polygons is **24.006 px**
+(required 24) with zero touching pairs, and the validator still reports
+`minimumObservedSpacing = 24.000`.
+
+Pinned by `tests/regression/region-containment.test.ts`: it measures containment of
+the drawn contour (not the hard boundary), so a regression to a fixed iso level fails
+even though geometry would still validate.

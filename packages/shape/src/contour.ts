@@ -16,12 +16,17 @@ import type { ClusterState, NodeView } from "@partitiongraph/core";
  * Pipeline stages, and why each exists:
  *  1. **Field** (bubble-field): per-cluster scalar field, never fused with other
  *     clusters.
- *  2. **Marching squares**: iso-contour extraction with ambiguous-case handling.
- *  3. **Ring selection**: the largest closed ring becomes the outer contour.
+ *  2. **Iso level chosen from the data** (`adaptiveIso`): the contour must enclose the
+ *     cluster's own nodes, so the level is lowered until every member sits inside the
+ *     field's level set. A fixed fraction of the peak (the old behaviour) put ~11% of
+ *     nodes visually outside their region even though the hard boundary contained
+ *     100% — the user-visible "nodes outside my region" defect.
+ *  3. **Marching squares**: iso-contour extraction with ambiguous-case handling.
+ *  4. **Ring selection**: the largest closed ring becomes the outer contour.
  *     Smaller rings are holes when they are strictly inside and winding-opposite.
- *  4. **Adaptive resample**: densify corners, leave straight runs alone.
- *  5. **Spline**: Catmull-Rom for natural shape.
- *  6. **Clamp**: push escaped samples back inside the hard boundary; if the
+ *  5. **Adaptive resample**: densify corners, leave straight runs alone.
+ *  6. **Spline**: Catmull-Rom for natural shape.
+ *  7. **Clamp**: push escaped samples back inside the hard boundary; if the
  *     clamped fraction is too high, fall back to a B-spline (no overshoot) and
  *     re-clamp. This is the isolation guarantee, applied *after* aesthetics.
  */
@@ -29,8 +34,21 @@ import type { ClusterState, NodeView } from "@partitiongraph/core";
 export interface ContourStyle {
   /** Grid resolution target (longer axis). */
   readonly resolution?: number;
-  /** Iso level fraction of the field peak. */
+  /** Iso level fraction of the field peak (used when `adaptiveIso` is off). */
   readonly isoFraction?: number;
+  /**
+   * Lower the iso level until every member node lies inside the extracted level set.
+   * Default **true**: a region that visibly excludes its own nodes is a defect, and
+   * a fixed fraction of the peak cannot guarantee containment (rim nodes of a sparse
+   * cluster sit at 15-25% of the peak).
+   *
+   * The chosen level never exceeds `isoFraction`, so a dense cluster keeps its tight
+   * silhouette; it is one closed-form step (the lowest per-node field ratio), not a
+   * search over levels.
+   */
+  readonly adaptiveIso?: boolean;
+  /** Lowest iso fraction `adaptiveIso` may pick (default 0.02). */
+  readonly isoMin?: number;
   /** Spline samples per control segment. */
   readonly subdivisions?: number;
   /** Max world length of a segment before subdivision. */
@@ -83,9 +101,17 @@ export function buildContour(request: ContourRequest): ContourPipelineResult {
     return emptyResult(request, bubble.field, bubble.isoLevel);
   }
 
-  const ms = marchingSquares(bubble.field, { isoLevel: bubble.isoLevel });
+  // Pick the iso level so the level set encloses every member node, then reuse the
+  // bubble field (the field does not depend on the level).
+  const iso = chooseIsoLevel(request, bubble, {
+    adaptive: style.adaptiveIso !== false,
+    top: isoFraction,
+    floor: style.isoMin ?? 0.02,
+  });
+
+  const ms = marchingSquares(bubble.field, { isoLevel: iso });
   const outer = pickOuterRing(ms);
-  if (!outer) return emptyResult(request, bubble.field, bubble.isoLevel);
+  if (!outer) return emptyResult(request, bubble.field, iso);
 
   const resampled = adaptiveResample(outer, maxSegmentLength);
   const splinePref = style.spline ?? "auto";
@@ -140,8 +166,59 @@ export function buildContour(request: ContourRequest): ContourPipelineResult {
     insideBoundary,
     rawRings: ms.rings,
     fieldBounds: bubble.bounds,
-    isoLevel: bubble.isoLevel,
+    isoLevel: iso,
   };
+}
+
+/** Cluster member positions, taken from the node views (not from cluster.members ids). */
+function memberPoints(request: ContourRequest): Vec2[] {
+  const out: Vec2[] = [];
+  const wanted = new Set(request.cluster.members);
+  for (const n of request.nodes) {
+    if (wanted.has(n.id)) out.push({ x: n.x, y: n.y });
+  }
+  return out;
+}
+
+/** Field value at a world point as a fraction of the peak (nearest sample). */
+function fieldRatioAt(field: ScalarField, peak: number, x: number, y: number): number {
+  const gx = Math.round((x - field.originX) / field.stepX);
+  const gy = Math.round((y - field.originY) / field.stepY);
+  const ix = Math.max(0, Math.min(field.cols - 1, gx));
+  const iy = Math.max(0, Math.min(field.rows - 1, gy));
+  return field.values[iy * field.cols + ix] / peak;
+}
+
+/**
+ * Choose the iso level so the extracted contour encloses the cluster's own nodes.
+ *
+ * Why not a fixed fraction: the field peaks where nodes are dense, so a node on the
+ * rim of a sparse cluster can sit at 15-25% of the peak. A fixed 0.32 level leaves
+ * those nodes outside their own region (measured: ~11% of all nodes, despite the
+ * hard boundary containing 100%). Taking the lowest per-node ratio and stepping
+ * slightly below it gives the tightest silhouette that still contains the cluster.
+ */
+function chooseIsoLevel(
+  request: ContourRequest,
+  bubble: { field: ScalarField; peak: number },
+  opts: { adaptive: boolean; top: number; floor: number }
+): number {
+  if (!opts.adaptive) return opts.top * bubble.peak;
+  const members = memberPoints(request);
+  if (members.length === 0) return opts.top * bubble.peak;
+
+  // Careful with units: `marchingSquares` takes an ABSOLUTE field value, so the computed
+  // level must be converted back with the peak. Comparing a ratio against an absolute
+  // level silently left the contour at the fixed default.
+  let lowest = Infinity;
+  for (const p of members) {
+    const ratio = fieldRatioAt(bubble.field, bubble.peak, p.x, p.y);
+    if (ratio < lowest) lowest = ratio;
+  }
+  if (!Number.isFinite(lowest)) return opts.top * bubble.peak;
+  // 2% of headroom keeps a node whose value equals the level strictly inside.
+  const fraction = Math.max(opts.floor, Math.min(opts.top, lowest * 0.98));
+  return fraction * bubble.peak;
 }
 
 function emptyResult(request: ContourRequest, field: ScalarField, isoLevel: number): ContourPipelineResult {

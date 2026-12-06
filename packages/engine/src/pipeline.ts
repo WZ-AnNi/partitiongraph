@@ -225,6 +225,10 @@ export function runRegionPipeline(
       style: {
         resolution: options.contourResolution,
         isoFraction: options.isoFraction,
+        // The published contour must enclose the region's own nodes. A fixed fraction
+        // of the field peak cannot guarantee that (rim nodes sit at 15-25% of it), so
+        // the level is derived from the cluster's own node values instead.
+        adaptiveIso: true,
         subdivisions: options.subdivisions,
         maxSegmentLength: options.maxSegmentLength,
         spline: "auto",
