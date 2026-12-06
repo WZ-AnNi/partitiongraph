@@ -98,10 +98,14 @@ Stated plainly rather than glossed over:
    (100k nodes / 500k edges) is not: one frame is predicted to take multiple seconds,
    and a 60-frame measurement window is not a meaningful instrument at that size.
    This is stated as unknown rather than extrapolated.
-2. **GPU-side frame timing.** We measure wall-clock around `render()`; a true GPU
-   duration needs `EXT_disjoint_timer_query`, which is not implemented. (State of the
-   renderer is still measurable — the static path is over 1000 fps at small/medium,
-   so the wall clock is dominated by compositor/scheduling, which §6.1 flags as ±30%.)
+2. **GPU-side frame timing is measured for Spiderweb only.** Its WebGPU path uses
+   `timestamp-query` (compute pass opens the span, render pass closes it) and reports
+   `RendererStats.gpuFrameMs`: **0.085 ms** for a full 2,000-node frame against
+   ~0.2 ms wall clock, so the compositor is what the wall-clock number is really
+   measuring. It is asynchronous (a frame or two behind), rate-limited to every 10th
+   frame, and reports `null` rather than a number when the device lacks the feature.
+   Pixi/G6/Sigma wall-clock only: a true GPU duration there would need
+   `EXT_disjoint_timer_query`, which they do not enable.
 3. **0 skipped tests.** The previously-skipped Sigma WebGL suite was replaced by
    `tests/integration/sigma-browser.test.ts`, which boots the real adapter in a real
    Chrome WebGL 2 context (1,000 nodes / 2,000 edges drawn, 108k overlay pixels, a
@@ -187,8 +191,10 @@ Stated plainly rather than glossed over:
   as a faster one.
 - **WASM SIMD works and is shipped** as a separate artifact (`pkg-simd/`), because a
   v128 module fails to *instantiate* on unsupported engines — detection must precede
-  instantiation, and the probe is a hand-assembled 50-byte v128 module validated with
-  `WebAssembly.validate`.
+  instantiation, and the probe is a hand-assembled 43-byte v128 module validated with
+  `WebAssembly.validate`. That probe was **broken** until 2026-12-06 (a malformed
+  code-section length made it return false on every engine, silently disabling SIMD);
+  it is now asserted in both directions by `tests/compute/capability-probes.test.ts`.
 - **WASM threads: documented NEGATIVE result after a full experiment.** SharedArrayBuffer
   works in Node, a shared-memory artifact can be built (nightly + `-Z build-std`),
   two instances over one imported memory do share state, and concurrent kernels do run

@@ -84,6 +84,40 @@ i.e. behind). Dynamic scenes are dominated by the engine's own tick (≈50-60 ms
 medium on this machine), so the renderer's share is small and the gap stays single
 digit — the edge change removes renderer work, it cannot remove core work.
 
+## GPU frame timing (real, not wall clock)
+
+The WebGPU path measures its own GPU duration with `timestamp-query`: the compute
+pass opens the span (`beginningOfPassWriteIndex: 0`) and the render pass closes it
+(`endOfPassWriteIndex: 1`), so the number covers the actual GPU work of the frame
+(transform/cull + all draws), not the CPU submit.
+
+Honest semantics, because WebGPU gives no synchronous timestamp read:
+
+- the resolve+copy+map is asynchronous, so the value describes a frame **1-2 ticks
+  old** and is exposed as `RendererStats.gpuFrameMs`;
+- measured roughly every 10th frame, and scheduling is skipped while a readback is in
+  flight (submitting into a mapped buffer is a validation error);
+- when the adapter lacks `timestamp-query`, `gpuFrameMs` stays `null` and
+  `canMeasureGpuTime` is false. It is **never** a `performance.now()` value wearing a
+  GPU label;
+- WebGL2 cannot do this portably (no timer query is enabled for it), so it reports
+  `null` too.
+
+Measured in real Chrome on this machine (2,000 nodes, after buffer growth):
+**0.085 ms GPU** for the whole frame — while the wall-clock frame time is ~0.2 ms,
+i.e. the renderer's own GPU work is a small fraction of a frame that the browser's
+compositor dominates. The browser test asserts `gpuFrameMs > 0` **and**
+`< 1000` when the device advertises support, and asserts `null` on the WebGL2 path.
+
+Two validation bugs found while adding this, both caught by the test's
+"no console errors" assertion (they silently blanked the canvas):
+
+1. `QUERY_RESOLVE | VERTEX` for the resolve buffer — resolve targets need
+   `QUERY_RESOLVE | COPY_SRC`.
+2. `MAP_READ | COPY_SRC` for the staging buffer — a mappable buffer may only add
+   `COPY_DST`, and the copy then went into a **mapped** buffer on the next frame,
+   which is "used in submit while mapped".
+
 ## GPU buffer lifecycle (a bug worth remembering)
 
 Growing a buffer must **never** destroy the old one. Two things can still reference it:

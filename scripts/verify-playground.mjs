@@ -134,6 +134,15 @@ try {
   await page.waitForTimeout(500);
   const liveAuto = await readForceBackend();
 
+  const readMetric = (name) =>
+    page.evaluate((label) => {
+      const el = document.querySelector("#metrics");
+      const dts = el ? el.querySelectorAll("dt") : [];
+      const dds = el ? el.querySelectorAll("dd") : [];
+      for (let i = 0; i < dts.length; i++) if ((dts[i].textContent ?? "") === label) return dds[i]?.textContent ?? "";
+      return "";
+    }, name);
+
   // ---- spiderweb GPU renderer: mount it in the real playground ----------------
   await page.click('#renderer-buttons button[data-backend="spiderweb"]');
   await page.waitForTimeout(2500);
@@ -169,18 +178,13 @@ try {
     const b = document.querySelector("#error-banner");
     return b && !b.hasAttribute("hidden") ? b.textContent : null;
   });
+  // Real GPU frame duration: only the WebGPU path of Spiderweb can measure it
+  // (timestamp-query). Read it after spiderweb has been mounted for a while.
+  spider.gpuFrame = await readMetric("GPU frame");
   await page.screenshot({ path: resolve(shots, "pg-spiderweb-medium.png") });
 
   // Presentation switch: hiding cross-cluster bridges must cut the drawn edge
   // count while layout, region count and validation stay exactly as they were.
-  const readMetric = (name) =>
-    page.evaluate((label) => {
-      const el = document.querySelector("#metrics");
-      const dts = el ? el.querySelectorAll("dt") : [];
-      const dds = el ? el.querySelectorAll("dd") : [];
-      for (let i = 0; i < dts.length; i++) if ((dts[i].textContent ?? "") === label) return dds[i]?.textContent ?? "";
-      return "";
-    }, name);
   const edgesBefore = await readMetric("Edges");
   const regionsBefore = await readMetric("Regions");
   await page.check("#hide-cross");
@@ -238,8 +242,13 @@ try {
     /valid/i.test(spider.hideCross.validation) &&
     !/FAILED/i.test(spider.hideCross.validation);
 
+  // The WebGPU path must report a real number; a value other than "<n> ms" means the
+  // metric silently regressed to "not measured" on a device that supports timestamps.
+  const gpuTimed = /^\d+(\.\d+)? ms$/.test((spider.gpuFrame ?? "").trim());
+
   const spiderOk =
     spider.canvases > 0 &&
+    (spider.hasWebgpu ? gpuTimed : true) &&
     spider.errorBannerAfterGrow === null &&
     Number(spider.grownFps) > 0 &&
     spider.banner === null &&

@@ -295,6 +295,18 @@ export class WebGpuBackend {
   private uploadedEdgeTopology = -1;
   private uploadedEdgeSlotGen = -1;
 
+  /** GPU timing via timestamp-query; null when the adapter/device lacks the feature. */
+  private querySet: GPUQuerySet | null = null;
+  private queryResolve: GPUBuffer | null = null;
+  private queryRead: GPUBuffer | null = null;
+  private querySlotFrames = 0;
+  /** True while a mapAsync readback is outstanding (the staging buffer is mapped). */
+  private timingInFlight = false;
+  /** Last resolved GPU duration in ms (null until the first successful readback). */
+  private gpuFrameMs: number | null = null;
+  /** Pipeline stats need timestamp writes enabled on the pass. */
+  private readonly timestampsEnabled: boolean;
+
   private readonly slots = new Map<string, Slot>();
   /** Replaced buffers: destroyed only at teardown, never while a submit may use them. */
   private readonly retired: GPUBuffer[] = [];
@@ -304,8 +316,15 @@ export class WebGpuBackend {
   private height = 600;
   private drawCalls = 0;
 
-  private constructor(device: GPUDevice, context: GPUCanvasContext, format: GPUTextureFormat, canvas: HTMLCanvasElement) {
+  private constructor(
+    device: GPUDevice,
+    context: GPUCanvasContext,
+    format: GPUTextureFormat,
+    canvas: HTMLCanvasElement,
+    timestampsEnabled: boolean
+  ) {
     this.device = device;
+    this.timestampsEnabled = timestampsEnabled;
     this.context = context;
     this.canvas = canvas;
     // 48 bytes: clip(16) + size(8) + zoom(4) + edgeHalfPx(4) + edgeColor(16).
@@ -400,18 +419,83 @@ export class WebGpuBackend {
     if (!gpu) throw new Error("navigator.gpu is unavailable");
     const adapter = await gpu.requestAdapter();
     if (!adapter) throw new Error("no WebGPU adapter available");
-    const device = await adapter.requestDevice();
+    // GPU timing is opt-in per the WebGPU spec; ask for it and degrade honestly when
+    // the adapter does not offer it (do not fabricate a GPU number from wall clock).
+    const canTime = adapter.features.has("timestamp-query");
+    const device = await adapter.requestDevice({
+      requiredFeatures: canTime ? (["timestamp-query"] as GPUFeatureName[]) : [],
+    });
+    const timestampsEnabled = canTime && device.features.has("timestamp-query");
     const context = canvas.getContext("webgpu") as GPUCanvasContext | null;
     if (!context) throw new Error('canvas.getContext("webgpu") returned null');
     const format = gpu.getPreferredCanvasFormat();
     context.configure({ device, format, alphaMode: "opaque" });
-    const backend = new WebGpuBackend(device, context, format, canvas);
+    const backend = new WebGpuBackend(device, context, format, canvas, timestampsEnabled);
+    backend.initTiming();
     backend.resize(width, height, dpr);
     return backend;
   }
 
   get lastDrawCalls(): number {
     return this.drawCalls;
+  }
+
+  /** True when this device can report GPU timings. */
+  get canMeasureGpuTime(): boolean {
+    return this.timestampsEnabled;
+  }
+
+  /** Last measured GPU duration in ms, or null when unavailable / not yet read. */
+  get lastGpuFrameMs(): number | null {
+    return this.gpuFrameMs;
+  }
+
+  /** Create the timestamp query set and its staging buffers. No-op when unsupported. */
+  private initTiming(): void {
+    if (!this.timestampsEnabled) return;
+    this.querySet = this.device.createQuerySet({ type: "timestamp", count: 2 });
+    // Usage flags matter and are validated: a buffer holding a resolved query set
+    // needs QUERY_RESOLVE (0x0200) *and* COPY_SRC (0x0004) so it can be copied out,
+    // and the staging buffer needs MAP_READ (0x0001) which may only be combined with
+    // COPY_DST (0x0008). Earlier values here (VERTEX|COPY_DST, MAP_READ|COPY_SRC)
+    // failed validation, which silently broke the whole frame.
+    this.queryResolve = this.device.createBuffer({
+      size: 16,
+      usage: 0x0200 | 0x0004, // QUERY_RESOLVE | COPY_SRC
+      label: "spiderweb:timing-resolve",
+    });
+    this.queryRead = this.device.createBuffer({
+      size: 16,
+      usage: 0x0001 | 0x0008, // MAP_READ | COPY_DST
+      label: "spiderweb:timing-read",
+    });
+  }
+
+  /**
+   * Kick off the asynchronous read of the timestamps written by the last frame.
+   *
+   * WebGPU gives no synchronous timestamp read, so this must be a follow-up: after
+   * resolve we copy to a mappable buffer and map it, then stash the delta. The value
+   * therefore describes a frame one or two ticks old, which is the honest semantics —
+   * it is documented on `RendererStats.gpuFrameMs`.
+   */
+  private async readTiming(): Promise<void> {
+    const resolveBuf = this.queryResolve;
+    const readBuf = this.queryRead;
+    if (!resolveBuf || !readBuf || !this.querySet) return;
+    try {
+      await readBuf.mapAsync(0x0001 /* GPUMapMode.READ */);
+      const data = new BigUint64Array(readBuf.getMappedRange());
+      const begin = data[0];
+      const end = data[1];
+      readBuf.unmap();
+      // Guard against a period of zero (some drivers report unavailable as 0/0).
+      if (end > begin) this.gpuFrameMs = Number(end - begin) / 1e6;
+    } catch {
+      // A dropped readback must not throw into the frame loop; keep the last value.
+    } finally {
+      this.timingInFlight = false;
+    }
   }
 
   resize(width: number, height: number, dpr: number): void {
@@ -589,8 +673,16 @@ export class WebGpuBackend {
     }
 
     const encoder = this.device.createCommandEncoder({ label: "spiderweb" });
+    // Measure roughly every 10th frame and never while the previous readback is still
+    // in flight: submitting a copy into a mapped buffer is a validation error.
+    const wantTiming = this.timestampsEnabled && this.querySet !== null && !this.timingInFlight;
+    const timingPass = wantTiming && this.querySlotFrames++ % 10 === 0 ? this.querySet : null;
     if (n > 0) {
-      const pass = encoder.beginComputePass({ label: "spiderweb-prep" });
+      const pass = encoder.beginComputePass({
+        label: "spiderweb-prep",
+        // Open the measured span at the start of the compute pass.
+        timestampWrites: timingPass ? { querySet: timingPass, beginningOfPassWriteIndex: 0 } : undefined,
+      });
       pass.setPipeline(this.prepPipeline);
       pass.setBindGroup(0, this.prepBind);
       pass.dispatchWorkgroups(Math.ceil(n / 64), 1, 1);
@@ -599,6 +691,9 @@ export class WebGpuBackend {
 
     const view = this.context.getCurrentTexture().createView();
     const render = encoder.beginRenderPass({
+      // Close the measured span at the end of the render pass, so the number covers
+      // the real GPU work of the frame (compute + draws), not just CPU submit time.
+      timestampWrites: timingPass ? { querySet: timingPass, endOfPassWriteIndex: 1 } : undefined,
       colorAttachments: [{
         view,
         clearValue: { r: background[0], g: background[1], b: background[2], a: background[3] },
@@ -643,11 +738,29 @@ export class WebGpuBackend {
       draws++;
     }
     render.end();
+    if (timingPass) {
+      // Resolve after the passes, then copy into the mappable staging buffer. This is
+      // CPU-side scheduling only; the read itself is asynchronous below.
+      encoder.resolveQuerySet(timingPass, 0, 2, this.queryResolve!, 0);
+      encoder.copyBufferToBuffer(this.queryResolve!, 0, this.queryRead!, 0, 16);
+    }
     this.device.queue.submit([encoder.finish()]);
     this.drawCalls = draws;
+    if (timingPass) {
+      // Mark in-flight *before* the readback starts so the next frame cannot schedule a
+      // second copy into the same staging buffer.
+      this.timingInFlight = true;
+      void this.readTiming();
+    }
   }
 
   destroy(): void {
+    this.querySet?.destroy();
+    this.queryResolve?.destroy();
+    this.queryRead?.destroy();
+    this.querySet = null;
+    this.queryResolve = null;
+    this.queryRead = null;
     for (const slot of this.slots.values()) slot.buffer.destroy();
     this.slots.clear();
     for (const buf of this.retired) {

@@ -131,6 +131,10 @@ interface PathResult {
   readonly grownNodes: number;
   /** Region labels drawn in the last pass (2D overlay, not GPU text). */
   readonly labelsDrawn: number;
+  /** Whether the active backend can report real GPU frame time (WebGPU only). */
+  readonly canMeasureGpuTime: boolean;
+  /** Last measured GPU duration in ms; null on backends that cannot measure it. */
+  readonly gpuFrameMs: number | null;
   /** Canvases inside the container: the GPU canvas plus the label overlay. */
   readonly canvases: number;
 }
@@ -152,6 +156,8 @@ const setup = await (async (): Promise<{ result: { webgpu: PathResult | { error:
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (m) => {
+      // DEBUG: record every console message so a GPU validation error is visible.
+      if (process.env.SPIDERWEB_DEBUG_CONSOLE) errors.push(m.type() + ": " + m.text());
       if (m.type() !== "error") return;
       const text = m.text();
       // The test server has no favicon; that 404 is not a renderer defect.
@@ -210,6 +216,9 @@ const setup = await (async (): Promise<{ result: { webgpu: PathResult | { error:
         };
         adapter.applyFrame(bigFrame);
         adapter.renderNow();
+        // Pixel truth MUST happen before any await: the WebGL2 drawing buffer
+        // (preserveDrawingBuffer: false) and the WebGPU swap-chain texture are only
+        // valid in the same task as the draw, so yielding first counts zero pixels.
         // Pixel truth: copy the canvas into a 2D context and count non-background
         // pixels. Stats can look right while nothing is actually painted.
         let painted = -1;
@@ -235,6 +244,15 @@ const setup = await (async (): Promise<{ result: { webgpu: PathResult | { error:
         } catch (e) {
           painted = -2;
         }
+
+        // GPU timestamps are read back asynchronously (mapAsync). Render a few more
+        // frames *after* the pixel read so the staging buffer is mapped for real, then
+        // read the timing capability and last value.
+        for (let i = 0; i < 64; i++) {
+          adapter.applyFrame({ ...bigFrame, frame: bigFrame.frame + i + 1 });
+          adapter.renderNow();
+          await new Promise((r) => setTimeout(r, 6));
+        }
         const grownStats = adapter.getStats();
         const info = {
           backend: adapter.backendKind ?? adapter.backendName ?? "unknown",
@@ -249,6 +267,8 @@ const setup = await (async (): Promise<{ result: { webgpu: PathResult | { error:
           grownNodes: bigNodes.length,
           labelsDrawn: adapter.labelsDrawn,
           canvases: host.querySelectorAll("canvas").length,
+          canMeasureGpuTime: adapter.canMeasureGpuTime,
+          gpuFrameMs: adapter.getStats().gpuFrameMs ?? null,
         };
         adapter.destroy();
         return info;
@@ -318,6 +338,27 @@ describe.skipIf(setup === null)("spiderweb renderer (real browser)", () => {
     expect(r.painted).toBeGreaterThan(500);
     expect(r.labelsDrawn).toBeGreaterThan(0);
     expect(r.canvases).toBe(2);
+  });
+
+  it("measures real GPU frame time on WebGPU", () => {
+    const r = setup!.result.webgpu;
+    if ("error" in r) return; // honest skip when this machine has no WebGPU
+    // The adapter must either report a positive GPU duration or say plainly that the
+    // device cannot measure it — never a wall-clock number wearing a GPU label.
+    if (r.canMeasureGpuTime) {
+      expect(r.gpuFrameMs, JSON.stringify(r)).toBeGreaterThan(0);
+      // A sub-millisecond frame for 2,000 nodes is plausible; a multi-second one is not.
+      expect(r.gpuFrameMs).toBeLessThan(1000);
+    } else {
+      expect(r.gpuFrameMs).toBeNull();
+    }
+  });
+
+  it("does not pretend to measure GPU time on the WebGL2 path", () => {
+    const r = setup!.result.webgl2;
+    if ("error" in r) return;
+    expect(r.canMeasureGpuTime).toBe(false);
+    expect(r.gpuFrameMs).toBeNull();
   });
 
   it("raises no page errors", () => {

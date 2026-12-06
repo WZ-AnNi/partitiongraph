@@ -266,7 +266,15 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
   }
 
   override getStats(): RendererStats {
-    return this.stats;
+    // GPU time is reported only when the device can actually measure it. `null`
+    // means "not measured", never a wall-clock value wearing a GPU label.
+    const gpuMs = this.backend && this.backend.kind === "webgpu" ? this.backend.lastGpuFrameMs : null;
+    return gpuMs === null ? this.stats : { ...this.stats, gpuFrameMs: gpuMs };
+  }
+
+  /** Whether this adapter's active backend can report GPU frame timing. */
+  get canMeasureGpuTime(): boolean {
+    return this.backend?.kind === "webgpu" ? this.backend.canMeasureGpuTime : false;
   }
 
   override destroy(): void {

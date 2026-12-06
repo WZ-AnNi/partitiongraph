@@ -184,6 +184,15 @@ export interface RendererStats {
   readonly drawnNodes: number;
   /** Number of edges actually drawn after culling. */
   readonly drawnEdges: number;
+  /**
+   * GPU-side duration of the last fully-measured frame, in ms, when the backend can
+   * measure it (WebGPU `timestamp-query`). `null`/`undefined` means "not measured"
+   * — never a wall-clock number disguised as a GPU number.
+   *
+   * The value lags by one or two frames because reading a GPU timestamp requires an
+   * asynchronous `mapAsync`; it is reported asynchronously for that reason.
+   */
+  readonly gpuFrameMs?: number | null;
 }
 
 /**

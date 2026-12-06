@@ -247,6 +247,9 @@ function renderMetrics(f: ReturnType<PartitionGraphEngine["tick"]>): void {
     ["Solver", `${f.timings.solverMs.toFixed(2)} ms`],
     ["Validation", `${f.timings.validateMs.toFixed(2)} ms`],
     ["Renderer", stats ? `${stats.frameMs.toFixed(2)} ms` : "n/a"],
+    // Real GPU duration when the backend can measure it (WebGPU timestamp-query);
+    // explicitly "not measured" otherwise — never a wall-clock number mislabelled.
+    ["GPU frame", stats ? (stats.gpuFrameMs != null ? `${stats.gpuFrameMs.toFixed(3)} ms` : "not measured") : "n/a"],
     ["Checksum", datasetMeta ? String(datasetMeta.checksum) : "—"],
   ];
   els.metrics.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
