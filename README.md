@@ -104,7 +104,7 @@ npm run test:integration
 npm run test:regression
 ```
 
-Test counts as of the last full run: **470 tests across 36 files, all passing, zero
+Test counts as of the last full run: **472 tests across 36 files, all passing, zero
 skipped.** GPU paths are not skipped: Spiderweb runs both WebGPU and WebGL2 in real
 Chrome, and Sigma's WebGL suite boots the real adapter in real Chrome too (Playwright
 is a dev dependency, and the preview/verify scripts and browser tests use it).

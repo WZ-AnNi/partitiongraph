@@ -5,7 +5,7 @@ that supports each claim. Anything not verified is marked **NOT VERIFIED** rathe
 than described as done.
 
 Last full verification (2026-12-06, this machine): **15/15 builds**, typecheck clean,
-**470 passed / 0 skipped (36 files)**, real-browser benchmark matrix, playground smoke
+**472 passed / 0 skipped (36 files)**, real-browser benchmark matrix, playground smoke
 test — all green.
 
 ---
@@ -71,7 +71,7 @@ test — all green.
 | Reproducible data | **Met** | Seeded PRNG, checksums recorded. |
 | Repeatable tests | **Met** | Fixed seeds, warmup frames, HMR disabled during runs. |
 | Clear metric definitions | **Met** | Documented in `benchmark/src/metrics.ts` and `docs/performance.md` §2. |
-| Real results | **Met** | `bench-results/browser-full.json` (42 runs) and `node-*.json`. |
+| Real results | **Met** | `bench-results/browser-full.json` (56 runs, 2026-12-06), `browser-large.json` / `browser-xlarge.json` (20k / 50k nodes), `soak-*.json` and `node-*.json`. |
 | Three-backend comparison report | **Met** | `docs/performance.md` §3–§6. |
 | Bottleneck analysis | **Met** | §5 (core cost breakdown) and §6. |
 
@@ -82,7 +82,7 @@ test — all green.
 | Installable | **Met** | `npm install` (npm workspaces). |
 | Buildable | **Met** | `node scripts/build-all.mjs` — 15 build targets (packages, 4 renderers, compute, benchmark), all green. |
 | Runnable | **Met** | Playground verified in real Chrome: 60 FPS, 10 valid regions. |
-| Testable | **Met** | `npx vitest run` → 470 passed, **0 skipped** (36 files). |
+| Testable | **Met** | `npx vitest run` → 472 passed, **0 skipped** (36 files). |
 | Complete documentation | **Met** | README + architecture + geometry + API + performance (1,026 lines). |
 | No critical placeholder implementations | **Met** | Enforced by test: no TODO/FIXME markers or placeholder bodies in shipped source. |
 
