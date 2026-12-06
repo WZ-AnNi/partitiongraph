@@ -5,7 +5,7 @@ that supports each claim. Anything not verified is marked **NOT VERIFIED** rathe
 than described as done.
 
 Last full verification (2026-12-06, this machine): **15/15 builds**, typecheck clean,
-**472 passed / 0 skipped (36 files)**, real-browser benchmark matrix, playground smoke
+**475 passed / 0 skipped (37 files)**, real-browser benchmark matrix, playground smoke
 test — all green.
 
 ---
@@ -82,7 +82,7 @@ test — all green.
 | Installable | **Met** | `npm install` (npm workspaces). |
 | Buildable | **Met** | `node scripts/build-all.mjs` — 15 build targets (packages, 4 renderers, compute, benchmark), all green. |
 | Runnable | **Met** | Playground verified in real Chrome: 60 FPS, 10 valid regions. |
-| Testable | **Met** | `npx vitest run` → 472 passed, **0 skipped** (36 files). |
+| Testable | **Met** | `npx vitest run` → 475 passed, **0 skipped** (37 files). |
 | Complete documentation | **Met** | README + architecture + geometry + API + performance (1,026 lines). |
 | No critical placeholder implementations | **Met** | Enforced by test: no TODO/FIXME markers or placeholder bodies in shipped source. |
 
