@@ -23,6 +23,7 @@
     "bench:node": "node --expose-gc benchmark/dist/run-node.js",
     "bench:browser": "node scripts/bench-browser.mjs",
     "bench:all": "node scripts/bench-all.mjs",
+    "soak": "node --expose-gc scripts/soak.mjs",
     "ci": "npm run typecheck && npm run test && npm run build",
     "build:all": "node scripts/build-all.mjs",
     "build:backends": "node scripts/build-backends.mjs",

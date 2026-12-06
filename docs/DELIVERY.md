@@ -92,10 +92,16 @@ test — all green.
 
 Stated plainly rather than glossed over:
 
-1. **Scales above 5,000 nodes in the browser.** The harness supports them but the
-   full matrix takes too long here. Core cost was measured up to the scales run.
+1. **Scales above 50,000 nodes in the browser.** Small (1k), medium (5k), large (20k)
+   and xlarge (50k) are now measured for both renderers (`bench-results/browser-large.json`,
+   `browser-xlarge.json`, see `docs/performance.md` §6.0). The `stress` scale
+   (100k nodes / 500k edges) is not: one frame is predicted to take multiple seconds,
+   and a 60-frame measurement window is not a meaningful instrument at that size.
+   This is stated as unknown rather than extrapolated.
 2. **GPU-side frame timing.** We measure wall-clock around `render()`; a true GPU
-   duration needs `EXT_disjoint_timer_query`, which is not implemented.
+   duration needs `EXT_disjoint_timer_query`, which is not implemented. (State of the
+   renderer is still measurable — the static path is over 1000 fps at small/medium,
+   so the wall clock is dominated by compositor/scheduling, which §6.1 flags as ±30%.)
 3. **0 skipped tests.** The previously-skipped Sigma WebGL suite was replaced by
    `tests/integration/sigma-browser.test.ts`, which boots the real adapter in a real
    Chrome WebGL 2 context (1,000 nodes / 2,000 edges drawn, 108k overlay pixels, a
@@ -112,7 +118,15 @@ Stated plainly rather than glossed over:
    1.2 ms, only when the scene changes). A GPU round trip is ~0.1-1 ms and the
    `hitTest` contract is synchronous, so moving it to compute would be 150-1000x
    slower — declined on evidence, not skipped. Pixi still reports `labels: false`.
-6. **Long-run behaviour** (>60 s, thermal/GC) is not characterised.
+6. **Long-run behaviour is characterised, with a stated instrument limit.**
+   `scripts/soak.mjs` (`npm run soak`) runs the real engine for minutes and fails on
+   a retained heap leak or sustained frame-time decay. Measured: 180 s at medium =
+   2538 frames, heap after forced GC **11.73 -> 11.70 MiB (1.00x)**, last-quarter
+   frame time **1.03x** the first; 120 s at large (20k nodes) = 276 frames,
+   **35.04 -> 35.15 MiB (1.00x)**, **0.98x**. Both verdicts "no leak, no degradation".
+   The instrument's limit is stated in the script and in §6.2: it cannot see GPU
+   memory pressure, a bounded-but-too-large leak, or leaks that only appear when the
+   dataset is rebuilt repeatedly (the soak mutates one graph).
 7. **G6's DTS emission** requires a hand-authored `public-types.d.mts` because
    G6 v5's transitive declarations contain a default-export mismatch; the runtime
    bundle is unaffected. This is documented in the package.

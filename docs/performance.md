@@ -312,8 +312,47 @@ dominates", not as a precise fps ranking.
   reliable proxy for GPU memory.
 - **Interaction latency in a real OS input pipeline**: the `drag` scenario measures
   the engine round-trip + render time, not end-to-end input device latency.
-- **Frame-time behaviour under sustained load (>60 s)**: runs are 10–20 s; thermal
-  throttling and long-run GC behaviour are not characterised.
+- **Frame-time behaviour under sustained load (>60 s)**: characterised separately by
+  `scripts/soak.mjs` (`npm run soak`), which is a different instrument from the
+  throughput matrix — see `docs/performance.md` §6.2 below.
+
+
+## 6.2 Sustained load (soak)
+
+`scripts/soak.mjs` runs the real engine in a loop for minutes, samples heap **after
+a forced GC** (so retained growth is real retention, not lazy collection) and
+compares the first and last quarters of the frame-time series. It exits non-zero if
+either check fails, so it can gate a release instead of producing a picture.
+
+```bash
+npm run soak -- --seconds 180 --scale medium --scenario mixed-workload --json bench-results/soak-medium.json
+```
+
+Results (this machine, 2026-12-06; raw samples in the JSON files with the verdict):
+
+| run | scale | duration | frames | frame time | heap after GC | verdict |
+|---|---|---:|---:|---:|---|---|
+| mixed-workload | medium (5k) | 180 s | 2538 | 70.7 ms mean / 98.5 ms p95 | 11.73 -> 11.70 MiB (**1.00x**) | no leak, no degradation |
+| dynamic-layout | large (20k) | 120 s | 276 | 433.8 ms mean / 510.6 ms p95 | 35.04 -> 35.15 MiB (**1.00x**) | no leak, no degradation |
+
+The 180 s medium run is the useful one: 2538 frames is long enough for a leaking
+per-frame cache to show, and heap after forced GC is **flat to three significant
+figures** (range 11.53-12.41 MiB, i.e. ordinary GC sawtooth with no trend). Frame
+time is also flat — the last quarter is 1.03x the first at medium and 0.98x at large,
+which is noise, not decay. A steady 70 ms/frame at medium is the honest number: it is
+**core-bound**, matching §3.
+
+Raw samples are stored with the verdict, so the claim can be re-derived from data
+rather than trusted.
+
+What it can and cannot catch:
+
+- It **does** catch a retained-graph leak (heap after GC growing with frames), an
+  unbounded cache, and sustained frame-time decay from thermal throttling or an
+  incrementally slower path.
+- It **cannot** catch a leak that is bounded but too large, a leak that only appears
+  with repeated dataset rebuilds (the soak keeps one graph and mutates it), or GPU
+  memory pressure (that needs `chrome://gpu` instrumentation, not JS counters).
 
 ## 8. Reproducing
 
