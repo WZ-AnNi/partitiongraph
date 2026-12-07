@@ -118,6 +118,53 @@ Two validation bugs found while adding this, both caught by the test's
    `COPY_DST`, and the copy then went into a **mapped** buffer on the next frame,
    which is "used in submit while mapped".
 
+## Multi-node rendering: what actually cost the frame
+
+Before optimising, the frame was measured with the GPU timestamp query (real GPU ms)
+and a CPU split (scene build vs everything else) at every scale. The answer was not
+what a "GPU renderer" intuition suggests:
+
+| scale (nodes/edges) | pan | zoom | full CPU build | builder alone |
+|---|---:|---:|---:|---:|
+| medium (5k/15k) | 0.24 ms | 0.35 ms | 1.1 ms | 0.34 ms |
+| large (20k/80k) | 0.43 ms | 0.53 ms | 9.3 ms | 1.0 ms |
+| xlarge (50k/200k) | 0.32 ms | 0.70 ms | 12.3 ms | 3.5 ms |
+
+Two facts drove every change below:
+
+1. **GPU time was never the bottleneck.** 0.085 ms of measured GPU work for a
+   2,000-node frame; even at 50k nodes the renderer's GPU cost is a fraction of a
+   frame. The compositor and the CPU-side packing dominate wall-clock time.
+2. **Uploading was the dominant CPU cost at scale**, and much of it was redundant.
+
+### What changed
+
+| Change | Effect (measured) |
+|---|---|
+| **O(1) edge-topology detection** instead of an FNV-1a hash over every endpoint pair | 20k/80k build **1.71 -> 1.09 ms**; the hash alone cost 0.46 ms (1.74 ms at 200k edges) |
+| **Camera-only frames skip the CPU build entirely** (panning changes only the clip uniform) | 3.5 ms -> **0.32 ms** at xlarge (~11x) |
+| **Zoom-only frames rewrite just the region outlines** (their width is screen-space) | 8.2 ms -> **0.70 ms** at xlarge (~12x) |
+| **Interleaved node/segment/fill buffers built during packing** instead of a second SoA->AoS pass per upload | removes one full traversal and an 800 KB scratch buffer per uploading frame |
+| **Outlines and fills keyed off their own revision**, not the frame version (they are camera-independent) | ~2 MB/frame of outline uploads eliminated during camera motion |
+
+A subtlety worth recording: the first attempt at the camera fast path compared the
+frame against **freshly assigned** state, so `sameContent` was always true and the
+scene went stale. The browser test caught it (`drawnNodes` stayed 1000 after the graph
+doubled). The fast path now compares against values captured *before* the assignment,
+and content identity includes node/edge **counts**, not just the version number.
+
+### Honest reading of the numbers
+
+- **Frozen-scene and camera-motion benchmarks are now latency-bound.**
+  `static-render` and `zoom-pan` reach thousands of fps because those frames skip
+  almost all work, and the run-to-run spread is large (one outlier run reported
+  8451 fps against a repeatable ~570 fps). The *ordering* is meaningful; single
+  numbers are approximate.
+- **Dynamic scenes are unchanged and core-bound**: `dynamic-layout` measures 9.5 fps
+  (Pixi) vs 8.0 fps (spiderweb) at medium and 1.1 vs 1.1 at large, dominated by the
+  engine's own tick (~100-900 ms/frame). The renderer work removed cost that was
+  never the limit there -- the honest result, and it means no regression either.
+
 ## GPU buffer lifecycle (a bug worth remembering)
 
 Growing a buffer must **never** destroy the old one. Two things can still reference it:

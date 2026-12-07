@@ -396,15 +396,9 @@ export class WebGl2Backend {
       const count = scene.nodeCount;
       let buf = this.buffers.get("nodes") ?? null;
       if (upload) {
-        const data = new Float32Array(count * 4);
-        const u = new Uint32Array(data.buffer);
-        for (let i = 0; i < count; i++) {
-          data[i * 4] = scene.nodeXyr[i * 3];
-          data[i * 4 + 1] = scene.nodeXyr[i * 3 + 1];
-          data[i * 4 + 2] = scene.nodeXyr[i * 3 + 2];
-          u[i * 4 + 3] = scene.nodeColor[i];
-        }
-        buf = this.upload("nodes", data, count * 4);
+        // The scene already provides the interleaved instance layout, so this is a
+        // straight upload instead of a per-frame SoA->AoS re-pack.
+        buf = this.upload("nodes", scene.nodeInstance, count * 4);
         this.uploadNodeTexture(scene, count);
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);

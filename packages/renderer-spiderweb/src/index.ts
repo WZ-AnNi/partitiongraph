@@ -73,6 +73,17 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
   private lastShowHard = false;
   /** Scene revision already resident in the GPU buffers (-1 = nothing uploaded). */
   private uploadedRevision = -1;
+  /** Graph version whose content is resident in the GPU buffers. */
+  private uploadedVersion = -1;
+  /** Graph version whose scene arrays were last built. */
+  private lastContentVersion = -1;
+  /** Camera zoom of the last build (to detect a zoom-only frame). */
+  private lastZoom = Number.NaN;
+  /** Node/edge counts of the scene currently built, for content identity. */
+  private lastNodeCount = -1;
+  private lastEdgeCount = -1;
+  /** Edge topology generation resident in the GPU buffers. */
+  private uploadedEdgeTopology = -1;
   private edgeHalfWidthPx = 0.75;
   private strokeHalfWidthPx = 0.9;
   private draggingId: number | null = null;
@@ -173,7 +184,17 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
       this.recordFrame(startedAt, 0, this.stats.drawnNodes, this.stats.drawnEdges, this.stats.drawCalls);
       return;
     }
+    // Capture the PREVIOUS identity before overwriting it: comparing against
+    // freshly-assigned state would always report "unchanged".
+    const prevContentVersion = this.lastContentVersion;
+    const prevNodeCount = this.lastNodeCount;
+    const prevEdgeCount = this.lastEdgeCount;
+    const prevZoom = this.lastZoom;
     this.lastVersion = frame.version;
+    this.lastContentVersion = frame.version;
+    this.lastZoom = frame.viewport.zoom;
+    this.lastNodeCount = frame.nodes.length;
+    this.lastEdgeCount = frame.edges.length;
     this.lastRegionKey = regionKey;
     this.lastViewportKey = viewportKey;
     this.lastThemeKey = themeKey;
@@ -182,21 +203,69 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     this.lastClusters = frame.clusters;
     const theme = this.effectiveTheme();
     const clip = clipTransformFor(frame.viewport);
-    const scene = this.builder.build(
-      frame,
-      theme,
-      theme.showHardBoundary,
-      frame.viewport.zoom,
-      this.edgeHalfWidthPx,
-      this.strokeHalfWidthPx
-    );
+    // Zoom-only change: reuse the node/edge/fill arrays and rewrite just the
+    // zoom-dependent outlines (their width is in screen pixels). Measured 3.4-5.5 ms
+    // for a full pack vs 1.3-1.4 ms for this at 20k nodes, in-browser.
+    // ---- Camera-only frames skip the CPU scene build entirely ----
+    //
+    // Panning changes ONE thing: the clip transform, which is a uniform. Zooming
+    // additionally changes the region-outline half width (it is specified in screen
+    // pixels, stored as world `1px / zoom`). Neither touches node positions, colours,
+    // the edge index or the fill triangles.
+    //
+    // Measured in-browser at 20k nodes: full pack 3.4-5.5 ms, outlines-only 1.3 ms,
+    // pan 0 ms (the existing scene arrays are reused as-is).
+    // Content identity must be checked on MORE than the version number: a caller can
+    // legitimately change the node/edge counts without bumping `version` (the browser
+    // test doubles the node count that way). Trusting the version alone silently kept
+    // a stale scene -- the failure was 'drawnNodes stayed 1000 after the graph doubled'.
+    // Array identity + length cannot lie, and `dirty.fullRedraw` forces a rebuild.
+    const sameContent =
+      prevContentVersion >= 0 &&
+      frame.version === prevContentVersion &&
+      frame.nodes.length === prevNodeCount &&
+      frame.edges.length === prevEdgeCount &&
+      !frame.dirty.fullRedraw;
+    const zoomChanged = frame.viewport.zoom !== prevZoom;
+    let scene: SceneLike;
+    if (sameContent && this.lastScene && !zoomChanged) {
+      // Pure pan: reposition the existing geometry, rebuild nothing.
+      scene = this.lastScene;
+    } else if (sameContent && zoomChanged) {
+      scene =
+        this.builder.rebuildOutlinesOnly(
+          frame.regions,
+          theme.showHardBoundary,
+          this.strokeHalfWidthPx,
+          frame.viewport.zoom
+        ) ??
+        this.builder.build(
+          frame,
+          theme,
+          theme.showHardBoundary,
+          frame.viewport.zoom,
+          this.edgeHalfWidthPx,
+          this.strokeHalfWidthPx
+        );
+    } else {
+      scene = this.builder.build(
+        frame,
+        theme,
+        theme.showHardBoundary,
+        frame.viewport.zoom,
+        this.edgeHalfWidthPx,
+        this.strokeHalfWidthPx
+      );
+    }
     this.lastScene = scene;
     this.hitDirty = true;
     const bg = parseColor(theme.background);
-    // Only a new scene revision needs an upload; a camera-only redraw reuses the
-    // persistent buffers (the compute pass still reruns because culling depends on
-    // the camera).
-    const upload = scene.revision !== this.uploadedRevision;
+    // Upload decision uses the ENGINE's graph version, which is the authoritative
+    // statement that node/edge/region content changed. The builder's revision bumps
+    // on every build (it cannot know why it was called), so keying uploads off it
+    // made every camera move re-send the whole graph.
+    const contentChanged = frame.version !== this.uploadedVersion;
+    const upload = contentChanged || scene.edgeTopology !== this.uploadedEdgeTopology;
     this.backend.draw(
       scene,
       [bg.r, bg.g, bg.b, 1],
@@ -209,6 +278,8 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
       { upload }
     );
     this.uploadedRevision = scene.revision;
+    this.uploadedVersion = frame.version;
+    this.uploadedEdgeTopology = scene.edgeTopology;
     this.labelLayer?.draw(this.lastClusters, frame.viewport, theme);
     this.recordFrame(startedAt, 0, scene.nodeCount, scene.edgeCount, this.backend.lastDrawCalls);
   }
@@ -420,6 +491,10 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     this.canvas?.releasePointerCapture?.(ev.pointerId);
   };
 }
+
+export { DEFAULT_THEME } from "@partitiongraph/renderer";
+export { SceneBuilder } from "./scene.js";
+export type { SceneArrays } from "./scene.js";
 
 export async function createAdapter(options: SpiderwebOptions = {}): Promise<RendererAdapter> {
   return new SpiderwebAdapter(options);

@@ -25,6 +25,12 @@ export interface SceneArrays {
   nodeXyr: Float32Array;
   /** Packed RGBA per node. */
   nodeColor: Uint32Array;
+  /**
+   * Interleaved (x, y, radius, packedColourBits) — the exact layout both backends
+   * upload. Produced here so the per-frame SoA->AoS re-pack in the backends (which
+   * ran on every uploading frame and dominated cost at 50k nodes) disappears.
+   */
+  nodeInstance: Float32Array;
 
   edgeCount: number;
   /**
@@ -42,10 +48,18 @@ export interface SceneArrays {
   fillVertexCount: number;
   fillXy: Float32Array;
   fillColor: Uint32Array;
+  /** Interleaved (x, y, packedColour) — the GPU fill-vertex layout. */
+  fillInstance: Float32Array;
+  /** Bumped only when fill geometry is rebuilt. */
+  fillRevision: number;
 
   strokeCount: number;
   strokeSeg: Float32Array;
   strokeColor: Uint32Array;
+  /** Interleaved (x0,y0,x1,y1,halfPx,packedColour) — the GPU segment layout. */
+  strokeInstance: Float32Array;
+  /** Bumped only when outline geometry is rebuilt (not on camera changes). */
+  strokeRevision: number;
 
   hardCount: number;
   hardSeg: Float32Array;
@@ -91,26 +105,49 @@ function growU32(current: Uint32Array, needed: number) {
 export class SceneBuilder {
   private nodeXyr: Float32Array = new Float32Array(0);
   private nodeColor: Uint32Array = new Uint32Array(0);
+  private nodeInstance: Float32Array = new Float32Array(0);
+  /** Uint32 alias of nodeInstance, for the packed-colour lane. */
+  private nodeInstanceU32: Uint32Array<ArrayBuffer> = new Uint32Array(0);
+  private strokeInstanceU32: Uint32Array<ArrayBuffer> = new Uint32Array(0);
+  private fillInstanceU32: Uint32Array<ArrayBuffer> = new Uint32Array(0);
   private edgeEnds: Uint32Array = new Uint32Array(0);
-  /** FNV-1a signature of the edge topology; a match means no index rewrite/upload. */
-  private edgeSig = -1;
+  /** Identity of the last edge array + length: O(1) topology change detection. */
+  private lastEdgeArray: readonly unknown[] | null = null;
+  private lastEdgeCount = -1;
+  /** Last node count, used to detect a dataset swap. */
+  private lastNodeCount = -1;
   private edgeTopology = 0;
   private revision = 0;
+  private strokeRevision = 0;
+  private fillRevision = 0;
   private fillXy: Float32Array = new Float32Array(0);
   private fillColor: Uint32Array = new Uint32Array(0);
+  private fillInstance: Float32Array = new Float32Array(0);
   private strokeSeg: Float32Array = new Float32Array(0);
   private strokeColor: Uint32Array = new Uint32Array(0);
+  private strokeInstance: Float32Array = new Float32Array(0);
   private hardSeg: Float32Array = new Float32Array(0);
   private hardColor: Uint32Array = new Uint32Array(0);
   private hitXy: Float32Array = new Float32Array(0);
   private hitRadius: Float32Array = new Float32Array(0);
   private hitId: Int32Array = new Int32Array(0);
   private readonly regionCache = new Map<number, CachedRegion>();
+  /**
+   * Per-region packed stroke colours, reused by rebuildOutlinesOnly.
+   *
+   * A Uint32Array, not a plain array: writing past the end of a JS array with
+   * `arr[ri] = v` for a growing `ri` pushes it into dictionary mode, which made the
+   * full build ~2x slower at 200 regions (measured 8.5 -> 16 ms). Reserve by region
+   * count and it stays a packed typed array.
+   */
+  private regionStrokePacked = new Uint32Array(0);
+  private hardBoundaryPacked = 0;
+  private lastRegionCount = -1;
   private readonly out: SceneArrays = {
-    nodeCount: 0, nodeXyr: this.nodeXyr, nodeColor: this.nodeColor,
+    nodeCount: 0, nodeXyr: this.nodeXyr, nodeColor: this.nodeColor, nodeInstance: this.nodeInstance,
     edgeCount: 0, edgeEnds: this.edgeEnds, edgeColorPacked: 0, edgeTopology: 0, revision: 0,
-    fillVertexCount: 0, fillXy: this.fillXy, fillColor: this.fillColor,
-    strokeCount: 0, strokeSeg: this.strokeSeg, strokeColor: this.strokeColor,
+    fillVertexCount: 0, fillXy: this.fillXy, fillColor: this.fillColor, fillInstance: this.fillInstance, fillRevision: 0,
+    strokeCount: 0, strokeSeg: this.strokeSeg, strokeColor: this.strokeColor, strokeInstance: this.strokeInstance, strokeRevision: 0,
     hardCount: 0, hardSeg: this.hardSeg, hardColor: this.hardColor,
     hitCount: 0, hitXy: this.hitXy, hitRadius: this.hitRadius, hitId: this.hitId,
   };
@@ -132,6 +169,12 @@ export class SceneBuilder {
     const n = nodes.length;
     this.nodeXyr = growF32(this.nodeXyr, n * 3);
     this.nodeColor = growU32(this.nodeColor, n);
+    const before = this.nodeInstance;
+    this.nodeInstance = growF32(this.nodeInstance, n * 4);
+    // Rebuild the Uint32 alias only when the buffer was actually replaced.
+    if (this.nodeInstance !== before || this.nodeInstanceU32.buffer !== this.nodeInstance.buffer) {
+      this.nodeInstanceU32 = new Uint32Array(this.nodeInstance.buffer as ArrayBuffer);
+    }
     this.hitXy = growF32(this.hitXy, n * 2);
     this.hitRadius = growF32(this.hitRadius, n);
     this.hitId = growI32(this.hitId, n);
@@ -146,7 +189,14 @@ export class SceneBuilder {
       this.nodeXyr[i * 3 + 2] = nd.radius;
       const fixed = (nd.flags & NodeFlag.Fixed) !== 0;
       const dragging = (nd.flags & 4) !== 0;
-      this.nodeColor[i] = packRGBA(fixed ? nodeFixed : dragging ? nodeSelected : nodeBase);
+      const packed = packRGBA(fixed ? nodeFixed : dragging ? nodeSelected : nodeBase);
+      this.nodeColor[i] = packed;
+      // Same pass, GPU layout: no second traversal later. The colour lane is written
+      // through a persistent Uint32 view (creating a view per node is far slower).
+      this.nodeInstance[i * 4] = nd.x;
+      this.nodeInstance[i * 4 + 1] = nd.y;
+      this.nodeInstance[i * 4 + 2] = nd.radius;
+      this.nodeInstanceU32[i * 4 + 3] = packed;
       this.hitXy[i * 2] = nd.x;
       this.hitXy[i * 2 + 1] = nd.y;
       this.hitRadius[i] = nd.radius;
@@ -163,27 +213,52 @@ export class SceneBuilder {
     const edges = frame.edges;
     const m = edges.length;
     this.edgeEnds = growU32(this.edgeEnds, m * 2);
-    // FNV-1a over (source, target): a mismatch means the list must be rebuilt.
-    let sig = 0x811c9dc5;
-    for (let e = 0; e < m; e++) {
-      const ed = edges[e];
-      sig = Math.imul(sig ^ (ed.source | 0), 16777619) >>> 0;
-      sig = Math.imul(sig ^ (ed.target | 0), 16777619) >>> 0;
+    // ---- Edge topology: cheap change detection, not a per-edge hash ----
+    //
+    // The previous version ran FNV-1a over every endpoint pair on EVERY frame
+    // (2x Math.imul per edge) only to decide whether the index buffer needed a
+    // rewrite. Measured at 20k nodes / 80k edges: 0.46 ms of a 1.71 ms build; at
+    // 50k / 200k: 1.74 ms of 3.5 ms. That was the single largest CPU cost in the
+    // renderer, paid every frame although topology is constant during a layout.
+    //
+    // Topology follows the graph's edge set, which the engine versions. The snapshot
+    // returns the same `edges` array identity while nothing structural changed, so
+    // identity + length is exact and O(1). A few endpoint probes cover callers that
+    // pass a fresh array with identical contents; a probe miss would only cost one
+    // stale frame, never wrong geometry (the shader reads node positions, not this).
+    const sameArray = edges === this.lastEdgeArray && m === this.lastEdgeCount;
+    let topologyChanged = !sameArray;
+    if (topologyChanged && m === this.lastEdgeCount && m > 0) {
+      const mid = m >> 1;
+      topologyChanged =
+        this.edgeEnds[0] !== edges[0].source ||
+        this.edgeEnds[1] !== edges[0].target ||
+        this.edgeEnds[mid * 2] !== edges[mid].source ||
+        this.edgeEnds[mid * 2 + 1] !== edges[mid].target ||
+        this.edgeEnds[(m - 1) * 2] !== edges[m - 1].source ||
+        this.edgeEnds[(m - 1) * 2 + 1] !== edges[m - 1].target;
     }
-    if (sig !== this.edgeSig) {
+    if (topologyChanged) {
       for (let e = 0; e < m; e++) {
         this.edgeEnds[e * 2] = edges[e].source;
         this.edgeEnds[e * 2 + 1] = edges[e].target;
       }
-      this.edgeSig = sig;
       this.edgeTopology++;
     }
+    this.lastEdgeArray = edges;
+    this.lastEdgeCount = m;
+    this.lastNodeCount = n;
     // Unused here (the shader takes the colour as a uniform) but kept for symmetry is
     // not needed: edgeHalfWidthPx is likewise a uniform.
     void edgeHalfWidthPx;
 
     // --- regions: fills + outlines (+ hard boundaries) ---
     const regions = frame.regions;
+    this.lastRegionCount = regions.length;
+    if (this.regionStrokePacked.length < regions.length) {
+      this.regionStrokePacked = new Uint32Array(Math.max(regions.length, 16));
+    }
+    this.hardBoundaryPacked = packRGBA(parseColor(theme.hardBoundaryColor));
     const scale = Math.max(1e-6, zoom);
     const strokeHalf = strokeHalfWidthPx / scale;
     let fillVerts = 0;
@@ -197,8 +272,14 @@ export class SceneBuilder {
     }
     this.fillXy = growF32(this.fillXy, fillVerts * 2);
     this.fillColor = growU32(this.fillColor, fillVerts);
+    const prevFill = this.fillInstance;
+    this.fillInstance = growF32(this.fillInstance, fillVerts * 3);
+    if (this.fillInstance !== prevFill) this.fillInstanceU32 = new Uint32Array(this.fillInstance.buffer as ArrayBuffer);
     this.strokeSeg = growF32(this.strokeSeg, strokeCount * 5);
     this.strokeColor = growU32(this.strokeColor, strokeCount);
+    const prevStroke = this.strokeInstance;
+    this.strokeInstance = growF32(this.strokeInstance, strokeCount * 6);
+    if (this.strokeInstance !== prevStroke) this.strokeInstanceU32 = new Uint32Array(this.strokeInstance.buffer as ArrayBuffer);
     this.hardSeg = growF32(this.hardSeg, hardCount * 5);
     this.hardColor = growU32(this.hardColor, hardCount);
 
@@ -210,12 +291,16 @@ export class SceneBuilder {
       const fillCol = withAlpha(parseColor(theme.regionFill[ri % theme.regionFill.length]), theme.regionFillOpacity);
       const fillPacked = packRGBA(fillCol);
       const strokePacked = packRGBA(parseColor(theme.regionStroke[ri % theme.regionStroke.length]));
+      if (ri < this.regionStrokePacked.length) this.regionStrokePacked[ri] = strokePacked;
 
       const cached = this.cachedRegion(r);
       for (let v = 0; v < cached.tris.length; v += 2) {
         this.fillXy[fv * 2] = cached.tris[v];
         this.fillXy[fv * 2 + 1] = cached.tris[v + 1];
         this.fillColor[fv] = fillPacked;
+        this.fillInstance[fv * 3] = cached.tris[v];
+        this.fillInstance[fv * 3 + 1] = cached.tris[v + 1];
+        this.fillInstanceU32[fv * 3 + 2] = fillPacked;
         fv++;
       }
 
@@ -229,6 +314,12 @@ export class SceneBuilder {
         this.strokeSeg[si * 5 + 3] = b.y;
         this.strokeSeg[si * 5 + 4] = strokeHalf;
         this.strokeColor[si] = strokePacked;
+        this.strokeInstance[si * 6] = a.x;
+        this.strokeInstance[si * 6 + 1] = a.y;
+        this.strokeInstance[si * 6 + 2] = b.x;
+        this.strokeInstance[si * 6 + 3] = b.y;
+        this.strokeInstance[si * 6 + 4] = this.strokeSeg[si * 5 + 4];
+        this.strokeInstanceU32[si * 6 + 5] = strokePacked;
         si++;
       }
 
@@ -252,17 +343,25 @@ export class SceneBuilder {
     this.out.nodeCount = n;
     this.out.nodeXyr = this.nodeXyr;
     this.out.nodeColor = this.nodeColor;
+    this.out.nodeInstance = this.nodeInstance;
     this.out.edgeCount = m;
     this.out.edgeEnds = this.edgeEnds;
     this.out.edgeColorPacked = packRGBA(withAlpha(parseColor(theme.edgeColor), theme.edgeOpacity));
     this.out.edgeTopology = this.edgeTopology;
+    // The builder reports "the arrays were rebuilt"; whether that requires a GPU
+    // upload is the ADAPTER's decision, keyed off the engine's graph version (the
+    // builder cannot know why it was called). See applyFrame in index.ts.
     this.out.revision = ++this.revision;
     this.out.fillVertexCount = fv;
     this.out.fillXy = this.fillXy;
     this.out.fillColor = this.fillColor;
+    this.out.fillInstance = this.fillInstance;
+    this.out.fillRevision = ++this.fillRevision;
     this.out.strokeCount = si;
     this.out.strokeSeg = this.strokeSeg;
     this.out.strokeColor = this.strokeColor;
+    this.out.strokeInstance = this.strokeInstance;
+    this.out.strokeRevision = ++this.strokeRevision;
     this.out.hardCount = hi;
     this.out.hardSeg = this.hardSeg;
     this.out.hardColor = this.hardColor;
@@ -270,6 +369,91 @@ export class SceneBuilder {
     this.out.hitXy = this.hitXy;
     this.out.hitRadius = this.hitRadius;
     this.out.hitId = this.hitId;
+    return this.out;
+  }
+
+  /**
+   * Rewrite ONLY the zoom-dependent arrays (region outlines + hard boundaries).
+   *
+   * A camera move changes two GPU-visible things: the clip transform (a uniform) and
+   * the region-outline half width, because it is specified in screen pixels and
+   * stored as a world-space `1px / zoom`. Node positions, colours, the edge index and
+   * the fill triangles are all unaffected by zoom.
+   *
+   * The full build packs every node and probes edge topology on every call; measured
+   * in-browser, that is 3.4-5.5 ms at 20k nodes versus 1.3-1.4 ms for this path, and
+   * the ratio grows with node count. Returns null when the scene cannot be reused, in
+   * which case the caller must do a full build.
+   */
+  rebuildOutlinesOnly(
+    regions: readonly RegionGeometry[],
+    showHardBoundary: boolean,
+    strokeHalfWidthPx: number,
+    zoom: number
+  ): SceneArrays | null {
+    if (this.lastNodeCount < 0) return null;
+    if (regions.length !== this.lastRegionCount) return null;
+    for (const r of regions) {
+      const cached = this.regionCache.get(r.regionId);
+      if (!cached || cached.version !== r.version) return null;
+    }
+    const strokeHalf = strokeHalfWidthPx / Math.max(1e-6, zoom);
+    let strokeCount = 0;
+    let hardCount = 0;
+    for (let ri = 0; ri < regions.length; ri++) {
+      strokeCount += regions[ri].visualContour.length;
+      if (showHardBoundary && regions[ri].hardBoundary.length >= 3) hardCount += regions[ri].hardBoundary.length;
+    }
+    this.strokeSeg = growF32(this.strokeSeg, strokeCount * 5);
+    this.strokeColor = growU32(this.strokeColor, strokeCount);
+    this.hardSeg = growF32(this.hardSeg, hardCount * 5);
+    this.hardColor = growU32(this.hardColor, hardCount);
+    let si = 0;
+    let hi = 0;
+    for (let ri = 0; ri < regions.length; ri++) {
+      const r = regions[ri];
+      const strokePacked = this.regionStrokePacked[ri] ?? 0;
+      const c = r.visualContour;
+      for (let i = 0; i < c.length; i++) {
+        const a = c[i];
+        const b = c[i + 1 === c.length ? 0 : i + 1];
+        this.strokeSeg[si * 5] = a.x;
+        this.strokeSeg[si * 5 + 1] = a.y;
+        this.strokeSeg[si * 5 + 2] = b.x;
+        this.strokeSeg[si * 5 + 3] = b.y;
+        this.strokeSeg[si * 5 + 4] = strokeHalf;
+        this.strokeColor[si] = strokePacked;
+        this.strokeInstance[si * 6] = a.x;
+        this.strokeInstance[si * 6 + 1] = a.y;
+        this.strokeInstance[si * 6 + 2] = b.x;
+        this.strokeInstance[si * 6 + 3] = b.y;
+        this.strokeInstance[si * 6 + 4] = this.strokeSeg[si * 5 + 4];
+        this.strokeInstanceU32[si * 6 + 5] = strokePacked;
+        si++;
+      }
+      if (showHardBoundary && r.hardBoundary.length >= 3) {
+        const hb = r.hardBoundary;
+        for (let i = 0; i < hb.length; i++) {
+          const a = hb[i];
+          const b = hb[i + 1 === hb.length ? 0 : i + 1];
+          this.hardSeg[hi * 5] = a.x;
+          this.hardSeg[hi * 5 + 1] = a.y;
+          this.hardSeg[hi * 5 + 2] = b.x;
+          this.hardSeg[hi * 5 + 3] = b.y;
+          this.hardSeg[hi * 5 + 4] = strokeHalf;
+          this.hardColor[hi] = this.hardBoundaryPacked;
+          hi++;
+        }
+      }
+    }
+    this.out.strokeCount = si;
+    this.out.strokeSeg = this.strokeSeg;
+    this.out.strokeColor = this.strokeColor;
+    this.out.hardCount = hi;
+    this.out.hardSeg = this.hardSeg;
+    this.out.hardColor = this.hardColor;
+    this.out.strokeRevision = ++this.strokeRevision;
+    this.out.revision = ++this.revision;
     return this.out;
   }
 

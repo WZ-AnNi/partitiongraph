@@ -83,12 +83,14 @@ describe("spiderweb scene builder", () => {
     expect(reversed.edgeTopology).toBeGreaterThan(topo);
   });
 
-  it("bumps the content revision on every build", () => {
+  it("bumps the revision every build (the ADAPTER decides what to upload)", () => {
     const b = new SceneBuilder();
     const a = b.build(frame([node(0, 0, 0)], [], []), DEFAULT_THEME, false, 1, 0.75, 0.9);
-    // The builder reuses one output object, so capture the number before rebuilding.
     const firstRevision = a.revision;
     const c = b.build(frame([node(0, 0, 0)], [], []), DEFAULT_THEME, false, 1, 0.75, 0.9);
+    // The builder cannot know why it was called, so it reports "the arrays were
+    // rebuilt". Whether that means a GPU re-upload is the adapter's decision, keyed
+    // off the engine's graph version (see applyFrame in index.ts).
     expect(c.revision).toBeGreaterThan(firstRevision);
   });
 

@@ -15,3 +15,4 @@ benchmark/backends
 crate/compute-wasm/pkg
 # generated bundles for the real-browser test suites (rebuilt by the tests)
 packages/*/.browser-test
+packages/*/.browser-*

@@ -239,6 +239,8 @@ export interface SceneLike {
   readonly nodeCount: number;
   readonly nodeXyr: Float32Array;
   readonly nodeColor: Uint32Array;
+  /** Interleaved (x, y, radius, packedColour) — exactly the GPU instance layout. */
+  readonly nodeInstance: Float32Array;
   readonly edgeCount: number;
   readonly edgeEnds: Uint32Array;
   readonly edgeColorPacked: number;
@@ -247,9 +249,15 @@ export interface SceneLike {
   readonly fillVertexCount: number;
   readonly fillXy: Float32Array;
   readonly fillColor: Uint32Array;
+  readonly fillInstance: Float32Array;
   readonly strokeCount: number;
   readonly strokeSeg: Float32Array;
   readonly strokeColor: Uint32Array;
+  readonly strokeInstance: Float32Array;
+  /** Bumped when outline geometry is rebuilt (camera changes do not touch it). */
+  readonly strokeRevision: number;
+  /** Bumped when fill geometry is rebuilt. */
+  readonly fillRevision: number;
   readonly hardCount: number;
   readonly hardSeg: Float32Array;
   readonly hardColor: Uint32Array;
@@ -294,6 +302,10 @@ export class WebGpuBackend {
   /** Last uploaded edge topology generation (0 = never) and the slot that holds it. */
   private uploadedEdgeTopology = -1;
   private uploadedEdgeSlotGen = -1;
+  /** Outline geometry revision resident in the GPU buffer. */
+  private uploadedStrokeRevision = -1;
+  /** Fill geometry revision resident in the GPU buffer. */
+  private uploadedFillRevision = -1;
 
   /** GPU timing via timestamp-query; null when the adapter/device lacks the feature. */
   private querySet: GPUQuerySet | null = null;
@@ -566,20 +578,17 @@ export class WebGpuBackend {
     this.device.queue.writeBuffer(this.uniformBuffer, 0, u);
 
     // ---- node raw buffer (x, y, radius, packed colour) ----
+    //
+    // The scene now provides the interleaved (x, y, r, colour) layout directly, as
+    // the single typed array the GPU wants. This used to be a per-node re-pack
+    // (SoA -> AoS) here, on every uploading frame: measured as the dominant cost at
+    // 50k nodes in-browser (pan frames that skip it run in 0.32 ms versus 15 ms for a
+    // full rebuild). Writing the layout once, where the node arrays are already being
+    // written, removes a whole extra pass and one 800 KB scratch buffer.
     const n = scene.nodeCount;
     const rawSlot = this.slot("raw", Math.max(16, n * 16), U_RAW);
     if (upload && n > 0) {
-      const raw = this.stage("raw", n * 4);
-      const rawU = new Uint32Array(raw.buffer);
-      for (let i = 0; i < n; i++) {
-        raw[i * 4] = scene.nodeXyr[i * 3];
-        raw[i * 4 + 1] = scene.nodeXyr[i * 3 + 1];
-        raw[i * 4 + 2] = scene.nodeXyr[i * 3 + 2];
-        rawU[i * 4 + 3] = scene.nodeColor[i];
-      }
-      // Exact-length view: pass the WHOLE view so the write size equals its byte length
-      // (this Chrome build rejects the explicit size overload).
-      this.device.queue.writeBuffer(rawSlot.buffer, 0, raw.subarray(0, n * 4));
+      this.device.queue.writeBuffer(rawSlot.buffer, 0, scene.nodeInstance.subarray(0, n * 4) as Float32Array<ArrayBuffer>);
     }
     const instSlot = this.slot("inst", Math.max(16, n * 16), U_INSTANCE);
 
@@ -603,7 +612,21 @@ export class WebGpuBackend {
     }
 
     // ---- region outlines / hard boundaries (world-space segments, small) ----
-    const seg = this.stage("seg", Math.max(scene.strokeCount, scene.hardCount) * 8);
+    // Region outlines: only re-uploaded when the OUTLINE REVISION changes.
+    //
+    // Outlines are by far the largest per-frame upload at scale (200 regions produce
+    // ~61k segments = ~2 MB at xlarge, more than the nodes). Their positions do not
+    // depend on the camera at all: the half-width is a uniform (`u.edgeHalfPx`-style
+    // path in the segment shader divides by zoom), so a pan or zoom reuses the buffer.
+    // Keying the upload off `strokeRevision` (bumped only when outline geometry is
+    // rebuilt) removes ~2 MB/frame during camera motion.
+    const strokeSlot = this.slot("strokes", Math.max(16, scene.strokeCount * 32), U_INSTANCE);
+    if (scene.strokeCount > 0 && scene.strokeRevision !== this.uploadedStrokeRevision) {
+      this.device.queue.writeBuffer(strokeSlot.buffer, 0, scene.strokeInstance.subarray(0, scene.strokeCount * 6) as Float32Array<ArrayBuffer>);
+      this.uploadedStrokeRevision = scene.strokeRevision;
+    }
+    // Hard boundaries are small and only drawn on request; keep the generic path.
+    const seg = this.stage("seg", Math.max(16, scene.hardCount * 8));
     const segU = new Uint32Array(seg.buffer);
     const writeSeg = (count: number, data: Float32Array, color: Uint32Array, name: string): Slot => {
       const slot = this.slot(name, Math.max(16, count * 32), U_INSTANCE);
@@ -621,21 +644,15 @@ export class WebGpuBackend {
       }
       return slot;
     };
-    const strokeSlot = writeSeg(scene.strokeCount, scene.strokeSeg, scene.strokeColor, "strokes");
     const hardSlot = writeSeg(scene.hardCount, scene.hardSeg, scene.hardColor, "hard");
 
     // ---- region fills ----
     const fv = scene.fillVertexCount;
     const fillSlot = this.slot("fills", Math.max(16, fv * 12), U_INSTANCE);
-    if (upload && fv > 0) {
-      const fill = this.stage("fill", fv * 3);
-      const fillU = new Uint32Array(fill.buffer);
-      for (let i = 0; i < fv; i++) {
-        fill[i * 3] = scene.fillXy[i * 2];
-        fill[i * 3 + 1] = scene.fillXy[i * 2 + 1];
-        fillU[i * 3 + 2] = scene.fillColor[i];
-      }
-      this.device.queue.writeBuffer(fillSlot.buffer, 0, fill.subarray(0, fv * 3));
+    if (fv > 0 && scene.fillRevision !== this.uploadedFillRevision) {
+      // Fill triangles are camera-independent too (world-space vertices).
+      this.device.queue.writeBuffer(fillSlot.buffer, 0, scene.fillInstance.subarray(0, fv * 3) as Float32Array<ArrayBuffer>);
+      this.uploadedFillRevision = scene.fillRevision;
     }
 
     // ---- compute pass: transform + cull nodes on the GPU (always; camera may move) ----

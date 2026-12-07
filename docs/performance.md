@@ -297,6 +297,25 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.05 Renderer CPU work at scale (Spiderweb)
+
+Measured in real Chrome with the renderer's own GPU clock and a CPU split, after the
+multi-node optimisation pass (full detail in `docs/renderer-spiderweb.md`):
+
+| scale | pan frame | zoom frame | full CPU build | builder alone |
+|---|---:|---:|---:|---:|
+| medium (5k/15k) | 0.24 ms | 0.35 ms | 1.1 ms | 0.34 ms |
+| large (20k/80k) | 0.43 ms | 0.53 ms | 9.3 ms | 1.0 ms |
+| xlarge (50k/200k) | 0.32 ms | 0.70 ms | 12.3 ms | 3.5 ms |
+
+Interpretation: the renderer's *recurring* cost is sub-millisecond at every measured
+scale. The large "full CPU build" column is dominated by the first upload of a new
+scene, not by per-frame work -- pan and zoom frames reuse the resident buffers.
+
+Consequently, rendering is not the limit for this engine at any measured scale:
+`dynamic-layout` (which changes content every frame) stays core-bound at 8-9.5 fps
+(medium) and ~1.1 fps (large) for BOTH Pixi and Spiderweb.
+
 ## 6.1 Run-to-run variance (important caveat)
 
 Renderer throughput on `static-render` varies noticeably between runs on the same
