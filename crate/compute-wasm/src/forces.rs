@@ -173,6 +173,14 @@ pub fn simulate(
         if s >= n || t >= n {
             continue;
         }
+        // Cross-cluster edges are drawn bridges, not layout constraints -- the engine's
+        // inline layout skips them, and this port must match it exactly or selecting a
+        // compute backend silently changes the layout (bridges drag clusters together
+        // and stretch their endpoints into spikes). See the note in
+        // packages/compute/src/typescript-backend.ts.
+        if cluster[s] != cluster[t] {
+            continue;
+        }
         let dx = d(x[t]) - d(x[s]);
         let dy = d(y[t]) - d(y[s]);
         let mut dist = js_hypot(dx, dy);

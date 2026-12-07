@@ -177,6 +177,12 @@ fn force_step(@builtin(global_invocation_id) gid: vec3<u32>) {
   let eEnd = edgeData[i + 1u];
   for (var k: u32 = eStart; k < eEnd; k = k + 1u) {
     let o = edgeData[indexBase + k];
+    // Cross-cluster edges are drawn bridges, not layout constraints. The engine's
+    // inline layout, the TypeScript reference and the WASM port all skip them; this
+    // kernel has to agree or switching backends silently changes the layout.
+    if (clusterId(i) != clusterId(o)) {
+      continue;
+    }
     let dx = px(o) - xi;
     let dy = py(o) - yi;
     let d = sqrt(dx * dx + dy * dy) + 1.0e-6;

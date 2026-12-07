@@ -184,6 +184,36 @@ This validates the scheduling policy's placement of `bubble-field` as the highes
 GPU priority kernel, and it is why the measured crossover for that kernel is far
 above the 4k-cell point.
 
+### A semantic bug worth remembering: compute backends changed the layout
+
+Selecting a compute backend used to silently change *what the simulation does*, not
+just where it runs. The engine's inline `stepNodeForces` skips **cross-cluster**
+edges (they are drawn bridges; letting them pull drags separate clusters into one blob
+and stretches bridge endpoints into spikes — see `docs/architecture.md`). The compute
+force kernels — TypeScript reference, WASM port and the WebGPU shader — pulled on
+**every** edge. 12% of the generated dataset's edges cross a cluster boundary, so:
+
+| path | mean per-node movement per frame (steady state, small, spacing 24) |
+|---|---:|
+| inline TypeScript | **2.172 px** |
+| compute TypeScript | 13.459 px |
+| WASM | 13.459 px |
+| WebGPU (`force-simulation`) | max abs diff **33.7** vs the reference |
+
+Two things are worth taking from this:
+
+1. **The arithmetic was right and the behaviour was wrong.** WASM was bit-identical to
+   the TypeScript compute reference the whole time. Parity tests passed. The bug lived
+   in the *contract* between the engine and the kernels, which no parity test can see —
+   it took comparing against the engine's inline path to find it.
+2. **A parity test needs a behavioural ground truth.** `tests/regression/backend-layout-parity.test.ts`
+   now measures per-frame displacement for inline vs compute-TS vs WASM and requires
+   them to agree within ±20% (they agree within 1%), so a future kernel change that
+   alters the simulation is a test failure rather than a visual regression report.
+
+The skip is now implemented in all four places (inline, TS reference, Rust kernel,
+WGSL shader) and cross-checked by that test.
+
 ### Environment notes
 
 - `webAssemblyThreads: true` in Node (SharedArrayBuffer exists natively) and

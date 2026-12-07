@@ -228,10 +228,19 @@ export class TypeScriptBackend implements ComputeBackend {
     }
 
     // Edge springs.
+    //
+    // Cross-cluster edges are SKIPPED here on purpose, matching the engine's inline
+    // layout. They are drawn bridges, not layout constraints: letting them pull drags
+    // separate clusters into one blob and stretches bridge endpoints into spikes. The
+    // engine's own `stepNodeForces` has done this since the containment work, but this
+    // reference (and the WASM port behind it) still pulled on every edge -- so selecting
+    // a compute backend silently changed the layout and made the picture jitter.
+    // Keeping the two paths identical is the whole point of a reference backend.
     const ec = input.edgeEndpoints.length / 2;
     for (let e = 0; e < ec; e++) {
       const s = input.edgeEndpoints[e * 2];
       const t = input.edgeEndpoints[e * 2 + 1];
+      if (input.cluster[s] !== input.cluster[t]) continue;
       const dx = x[t] - x[s];
       const dy = y[t] - y[s];
       const d = Math.hypot(dx, dy) || 1e-6;
