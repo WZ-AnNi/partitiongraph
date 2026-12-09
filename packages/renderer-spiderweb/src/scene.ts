@@ -278,7 +278,8 @@ export class SceneBuilder {
     this.strokeSeg = growF32(this.strokeSeg, strokeCount * 5);
     this.strokeColor = growU32(this.strokeColor, strokeCount);
     const prevStroke = this.strokeInstance;
-    this.strokeInstance = growF32(this.strokeInstance, strokeCount * 6);
+    // 8 floats per instance — see the stride note in the outline loop.
+    this.strokeInstance = growF32(this.strokeInstance, strokeCount * 8);
     if (this.strokeInstance !== prevStroke) this.strokeInstanceU32 = new Uint32Array(this.strokeInstance.buffer as ArrayBuffer);
     this.hardSeg = growF32(this.hardSeg, hardCount * 5);
     this.hardColor = growU32(this.hardColor, hardCount);
@@ -314,12 +315,19 @@ export class SceneBuilder {
         this.strokeSeg[si * 5 + 3] = b.y;
         this.strokeSeg[si * 5 + 4] = strokeHalf;
         this.strokeColor[si] = strokePacked;
-        this.strokeInstance[si * 6] = a.x;
-        this.strokeInstance[si * 6 + 1] = a.y;
-        this.strokeInstance[si * 6 + 2] = b.x;
-        this.strokeInstance[si * 6 + 3] = b.y;
-        this.strokeInstance[si * 6 + 4] = this.strokeSeg[si * 5 + 4];
-        this.strokeInstanceU32[si * 6 + 5] = strokePacked;
+        // 8 floats = 32 bytes per instance, matching the WebGPU vertex layout:
+        // vec4 segment | float halfWidth | uint32 colour | 2 floats padding.
+        // Writing 6 floats here shifted every instance after the first by 2 floats,
+        // which drew as the dashed/ghost outlines the user saw.
+        const base = si * 8;
+        this.strokeInstance[base] = a.x;
+        this.strokeInstance[base + 1] = a.y;
+        this.strokeInstance[base + 2] = b.x;
+        this.strokeInstance[base + 3] = b.y;
+        this.strokeInstance[base + 4] = this.strokeSeg[si * 5 + 4];
+        this.strokeInstanceU32[base + 5] = strokePacked;
+        this.strokeInstance[base + 6] = 0;
+        this.strokeInstance[base + 7] = 0;
         si++;
       }
 
@@ -423,12 +431,19 @@ export class SceneBuilder {
         this.strokeSeg[si * 5 + 3] = b.y;
         this.strokeSeg[si * 5 + 4] = strokeHalf;
         this.strokeColor[si] = strokePacked;
-        this.strokeInstance[si * 6] = a.x;
-        this.strokeInstance[si * 6 + 1] = a.y;
-        this.strokeInstance[si * 6 + 2] = b.x;
-        this.strokeInstance[si * 6 + 3] = b.y;
-        this.strokeInstance[si * 6 + 4] = this.strokeSeg[si * 5 + 4];
-        this.strokeInstanceU32[si * 6 + 5] = strokePacked;
+        // 8 floats = 32 bytes per instance, matching the WebGPU vertex layout:
+        // vec4 segment | float halfWidth | uint32 colour | 2 floats padding.
+        // Writing 6 floats here shifted every instance after the first by 2 floats,
+        // which drew as the dashed/ghost outlines the user saw.
+        const base = si * 8;
+        this.strokeInstance[base] = a.x;
+        this.strokeInstance[base + 1] = a.y;
+        this.strokeInstance[base + 2] = b.x;
+        this.strokeInstance[base + 3] = b.y;
+        this.strokeInstance[base + 4] = this.strokeSeg[si * 5 + 4];
+        this.strokeInstanceU32[base + 5] = strokePacked;
+        this.strokeInstance[base + 6] = 0;
+        this.strokeInstance[base + 7] = 0;
         si++;
       }
       if (showHardBoundary && r.hardBoundary.length >= 3) {
