@@ -754,6 +754,14 @@ export class PartitionGraphEngine {
     queryCircle: (cx: number, cy: number, r: number, out?: ScratchSet): ScratchSet => {
       return this.neighbourIndex.queryCircle(cx, cy, r, out ?? this.scratch);
     },
+    /**
+     * Fast path used by `stepNodeForces`: returns only items after `minSlot`, so the
+     * duplicate half of every unordered pair never leaves the index. Both variants
+     * share the engine's single scratch set, so a step performs no per-node allocation.
+     */
+    queryCircleAfterSlot: (cx: number, cy: number, r: number, minSlot: number, out: ScratchSet): ScratchSet => {
+      return this.neighbourIndex.queryCircleAfterSlot(cx, cy, r, minSlot, out);
+    },
   };
 
   private rebuildNeighbourIndex(force = false): void {
