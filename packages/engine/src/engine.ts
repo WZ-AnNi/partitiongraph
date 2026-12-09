@@ -493,7 +493,9 @@ export class PartitionGraphEngine {
       {
         const passes = this.lastPipeline ? 1 : 8;
         for (let pass = 0; pass < passes; pass++) {
-          const probe = this.lastPipeline ?? runRegionPipeline(this.getSnapshot(), this.pipelineOptions, null);
+          const probe =
+            this.lastPipeline ??
+            runRegionPipeline(this.getSnapshot(), { ...this.pipelineOptions, zoom: this._viewport.zoom }, null);
           this.lastPipeline = probe;
           this.applyCellContainment();
         }
@@ -503,7 +505,7 @@ export class PartitionGraphEngine {
       if (!pipeline || clusterVersionsChanged || options.activeClusters) {
         pipeline = runRegionPipeline(
           snapshot,
-          { ...this.pipelineOptions, activeClusters: options.activeClusters },
+          { ...this.pipelineOptions, activeClusters: options.activeClusters, zoom: this._viewport.zoom },
           this.lastPipeline
         );
         this.lastPipeline = pipeline;
@@ -544,7 +546,11 @@ export class PartitionGraphEngine {
   /** Run the region pipeline without advancing the simulation (e.g. after resize). */
   rebuildRegions(activeClusters?: readonly ClusterId[]): PipelineResult {
     const snapshot = this.getSnapshot();
-    const pipeline = runRegionPipeline(snapshot, { ...this.pipelineOptions, activeClusters }, this.lastPipeline);
+    const pipeline = runRegionPipeline(
+      snapshot,
+      { ...this.pipelineOptions, activeClusters, zoom: this._viewport.zoom },
+      this.lastPipeline
+    );
     this.lastPipeline = pipeline;
     return pipeline;
   }
