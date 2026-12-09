@@ -165,6 +165,39 @@ and content identity includes node/edge **counts**, not just the version number.
   engine's own tick (~100-900 ms/frame). The renderer work removed cost that was
   never the limit there -- the honest result, and it means no regression either.
 
+## Vertex layouts are a contract (a ghosting bug)
+
+The user reported dashed, floating "ghost" outlines appearing where no cluster is.
+The renderer was drawing real data — at the wrong offsets.
+
+WebGPU binds the segment batch with:
+
+```
+arrayStride: 32,   // 8 floats per instance
+attributes:
+  location 0: float32x4 @ offset 0    // the segment (x0, y0, x1, y1)
+  location 1: float32   @ offset 16   // half width
+  location 2: uint32    @ offset 20   // packed colour
+                                      // offset 24..32 padding
+```
+
+`SceneBuilder` was writing that same data at a stride of **6 floats**. Every instance
+after the first therefore read its endpoints from the previous instance plus two
+floats of the wrong field, and its colour lane from arbitrary data. Rendered, that
+produces disconnected dotted segments along the contour — the ghosting.
+
+The bug was introduced when the outline buffer moved from the backend into the scene
+builder for performance; the layout was never re-checked against the vertex
+declaration. Two lessons:
+
+1. **A stride is a contract between two files.** It belongs in a test, not in two
+   comments that can silently diverge.
+2. **Pixel-count assertions do not catch this.** The browser test counted 146k painted
+   pixels while the outlines were visibly broken, because broken outlines still paint
+   *something*. The regression test therefore checks the actual array layout: it asserts
+   the buffer has room for 8 floats per instance and that the **second** instance starts
+   at float 8 — a check that fails immediately if the stride regresses.
+
 ## GPU buffer lifecycle (a bug worth remembering)
 
 Growing a buffer must **never** destroy the old one. Two things can still reference it:
