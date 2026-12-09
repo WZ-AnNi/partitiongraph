@@ -57,6 +57,24 @@ export interface ForceParams {
   readonly collisions: boolean;
   /** Extra clearance required between node circles. */
   readonly collisionPadding: number;
+  /**
+   * Maximum collision-projection passes per force step (default 10).
+   *
+   * Each pass rebuilds the spatial index and scans every node, so cost is linear in the
+   * cap and it was a measurable share of the frame at scale (measured: 273 ms of a
+   * 533 ms force step at 20k nodes with the old cap of 24).
+   *
+   * Why 10 is the default: the solver needs many passes only on the FIRST frame of an
+   * extreme configuration (100 nodes packed on an 8-unit grid). Given enough frames it
+   * converges at 10 passes just as well (measured: 0 violations after 60 calls at
+   * cap 10, unchanged from cap 24), and in steady state only this frame's newly created
+   * overlaps need clearing. Measured over a 20-tick run: cap 10 leaves 0 sampled
+   * overlaps, cap 6 leaves one at 0.396 -- so 10 is the safe floor.
+   *
+   * Hosts that need maximum per-frame separation can raise it; 24 restores the old
+   * behaviour exactly.
+   */
+  readonly collisionMaxPasses?: number;
 }
 
 export const DEFAULT_FORCE_PARAMS: ForceParams = {
@@ -71,6 +89,7 @@ export const DEFAULT_FORCE_PARAMS: ForceParams = {
   timeStep: 1,
   collisions: true,
   collisionPadding: 1,
+  collisionMaxPasses: 10,
 };
 
 /** Size of the dense id->slot lookup array: max node id + 1, capped defensively. */
@@ -311,7 +330,11 @@ export function stepNodeForces(
 
   let collisionsResolved = 0;
   if (params.collisions) {
-    collisionsResolved = applyCollisionsSpatial(graph, params.collisionPadding);
+    collisionsResolved = applyCollisionsSpatial(
+      graph,
+      params.collisionPadding,
+      params.collisionMaxPasses ?? 10
+    );
   }
 
   return { movedNodes, maxDisplacement, totalKinetic, collisionsResolved };
