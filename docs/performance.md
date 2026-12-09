@@ -297,6 +297,25 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.02 Engine-level optimisation, round 3 (2026-12-10)
+
+Two more stalled fixed-point loops, both found by instrumenting them rather than
+reading the code.
+
+| Waste | Fix | Measured |
+|---|---|---|
+| **Envelope area loop always ran 24 passes.** The area-constrained power diagram hit its 0.06 exit threshold never: cluster sites move 5-6 px per frame, so the target areas are *infeasible* and the error plateaus at ~1.24 (1.2763 -> 1.2404 over 24 passes, <0.12%/pass). 24 full diagram rebuilds bought 2.8% | stop when a pass improves the error by <0.2%; the guard is disabled for the first 3 passes so an infeasible layout still has time to produce the *collapsed-cell report* the suite requires | envelope **9.5 -> 1.9 ms** (medium), **81.8 -> 28.7 ms** (large); containment and 24.000 px spacing unchanged |
+| **Collision projection cap of 24.** Cost is linear in the cap and it was 273 ms of a 533 ms force step at 20k nodes. Measured convergence: resolved pairs 29252 -> 8178 -> 1756 -> 156 -> 0, so the solver finishes well inside 24 | default cap 10, exposed as `ForceParams.collisionMaxPasses` (24 restores the old behaviour) | tick **medium 91.2 -> 60.0 ms**, **large 429.3 -> 308.9 ms**; 0 invalid frames, spacing exactly 24.000 px |
+
+How the new collision default was chosen (it is a real trade-off, not a guess):
+
+- **cap 10** leaves 0 sampled overlaps over a 20-tick steady run; **cap 6** leaves one
+  at 0.396 — so 10 is the floor that keeps steady state clean.
+- The *extreme* configuration (100 nodes packed on an 8-unit grid) needs more passes
+  **per frame**, but converges just as completely given frames: **0 violations after 60
+  calls**, identical to cap 24. The earlier "cap 16 already fails" result was 24 calls,
+  i.e. a time limit, not a convergence failure.
+
 ## 6.03 Engine-level optimisation, round 2 (2026-12-10)
 
 Profiling the remaining force step showed the cost had moved: at 20k nodes the
