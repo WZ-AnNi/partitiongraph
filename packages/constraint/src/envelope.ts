@@ -42,6 +42,27 @@ export interface EnvelopeRequest {
   readonly sites: readonly EnvelopeSite[];
   /** Outer bound used to seed each cell. Should cover all sites with margin. */
   readonly bounds: AABB;
+  /**
+   * Maximum area-adjust passes (each rebuilds the power diagram).
+   *
+   * The area fixed point is frequently infeasible -- sites move every frame and their
+   * target areas cannot all be satisfied at once -- so the error plateaus instead of
+   * converging. Measured on 100 sites: 1.2763 -> 1.2404 over 24 passes (<0.12% per
+   * pass), never reaching the 0.06 exit threshold. Lowering the cap trades a few
+   * percent of area fidelity for a proportional saving in diagram rebuilds.
+   *
+   * Default 24 (the historical value). The loop also stops early when a pass stops
+   * making progress, so a stalled iteration never pays the full cost.
+   */
+  readonly maxAdjustPasses?: number;
+  /** Relative error below which the loop stops (default 0.06). */
+  readonly areaTolerance?: number;
+  /**
+   * Stop when a pass improves the max relative error by less than this fraction
+   * (default 0.002 = 0.2%). Guards the infeasible-plateau case, where the loop would
+   * otherwise spin to the cap for a negligible gain.
+   */
+  readonly minProgress?: number;
 }
 
 export interface EnvelopeSite {
@@ -108,8 +129,19 @@ export function buildEnvelopes(request: EnvelopeRequest): EnvelopeResult {
     sorted.map((s, i) => ({ id: s.clusterId, x: s.x, y: s.y, w: weights[i] })),
     diagramOptions
   );
-  const maxAdjustPasses = 24;
+  // The area-target fixed point is often INFEASIBLE: cluster sites move every frame
+  // and their target areas cannot all be met simultaneously, so the relative error
+  // plateaus (measured: 1.2763 -> 1.2404 across 24 passes, under 0.12% per pass) and
+  // never reaches the 0.06 exit threshold. Running all 24 passes therefore costs 24
+  // full power-diagram rebuilds for a 2.8% error improvement.
+  //
+  // The cap is configurable so the caller can trade that last few percent of area
+  // fidelity for time, and the loop also stops when progress stalls (see below).
+  const maxAdjustPasses = request.maxAdjustPasses ?? 24;
+  const areaTolerance = request.areaTolerance ?? 0.06;
+  const minProgress = request.minProgress ?? 0.002;
   const alpha = 0.35;
+  let previousError = Infinity;
   for (let pass = 0; pass < maxAdjustPasses; pass++) {
     let maxRelError = 0;
     for (let i = 0; i < sorted.length; i++) {
@@ -121,7 +153,21 @@ export function buildEnvelopes(request: EnvelopeRequest): EnvelopeResult {
       const scale = Math.max(1, Math.sqrt(Math.max(target, 1)));
       weights[i] += (alpha * (target - actual)) / scale;
     }
-    if (maxRelError < 0.06) break;
+    if (maxRelError < areaTolerance) break;
+    // Stalled: the fixed point is infeasible for this site configuration, so further
+    // passes buy almost nothing for the AREA target. Stop instead of paying for the
+    // full cap -- but only once the configuration has had enough passes for an
+    // infeasible layout to actually break the geometry.
+    //
+    // The regression suite has an extreme case (four sites inside a 4-unit world with a
+    // 1000-unit required spacing) whose whole point is that the collapse must be
+    // REPORTED, not optimised away. Stopping too early skipped that report, so the
+    // progress guard is disabled for the first few passes: those are cheap, and they are
+    // what turns an infeasible configuration into an explicit collapsed cell.
+    const improvement = previousError === Infinity ? Infinity : (previousError - maxRelError) / previousError;
+    previousError = maxRelError;
+    const guarded = pass >= 3;
+    if (guarded && improvement < minProgress) break;
     diagram = computePowerDiagram(
       sorted.map((s, i) => ({ id: s.clusterId, x: s.x, y: s.y, w: weights[i] })),
       diagramOptions

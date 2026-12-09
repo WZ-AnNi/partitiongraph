@@ -63,6 +63,16 @@ export interface PipelineOptions {
   /** Floor for {@link adaptiveContourResolution} (default 24). */
   readonly minContourResolution: number;
   /**
+   * Area-adjust passes for the power diagram (see EnvelopeRequest.maxAdjustPasses).
+   * The area fixed point is usually infeasible while sites move, so the loop stalls;
+   * the progress guard stops it early. Default 24, matching the historical value.
+   */
+  readonly envelopeMaxPasses: number;
+  /** Relative error target for the area loop (default 0.06). */
+  readonly envelopeAreaTolerance: number;
+  /** Stop when a pass improves the error by less than this fraction (default 0.002). */
+  readonly envelopeMinProgress: number;
+  /**
    * Current camera zoom (world units -> CSS pixels). Used only by
    * {@link adaptiveContourResolution}: a cluster's on-screen size is its world extent
    * multiplied by this factor, which is what decides how many contour samples are
@@ -90,6 +100,9 @@ export const DEFAULT_PIPELINE_OPTIONS: PipelineOptions = {
   adaptiveContourResolution: true,
   minContourResolution: 24,
   zoom: 1,
+  envelopeMaxPasses: 24,
+  envelopeAreaTolerance: 0.06,
+  envelopeMinProgress: 0.002,
   isoFraction: 0.32,
   subdivisions: 2,
   maxSegmentLength: 18,
@@ -193,6 +206,9 @@ export function runRegionPipeline(
       minimumSpacing: options.minimumSpacing,
       sites,
       bounds,
+      maxAdjustPasses: options.envelopeMaxPasses,
+      areaTolerance: options.envelopeAreaTolerance,
+      minProgress: options.envelopeMinProgress,
     });
     for (const cid of envelope.collapsed) {
       const reason = envelope.collapseReasons.get(cid);
