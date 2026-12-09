@@ -297,6 +297,27 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.03 Engine-level optimisation, round 2 (2026-12-10)
+
+Profiling the remaining force step showed the cost had moved: at 20k nodes the
+neighbour **query** cost 103 ms while the pair arithmetic cost only 40 ms (35 ns per
+pair). The arithmetic was already tight; the query was the target.
+
+| Waste | Fix | Measured |
+|---|---|---|
+| **Every unordered pair enumerated twice.** The pair loop used `j <= i` as its tiebreak, so each interaction was found once from i (rejected) and once from j (accepted): 2,354,783 candidates for 1,167,021 pairs — **50.4% overhead** | `SpatialHash.queryCircleAfterSlot` applies the slot filter inside the bucket scan | query alone **105.1 -> 67.6 ms (1.56x)**; whole step **642.6 -> 572.8 ms (1.12x)** in a same-process A/B |
+| **Two allocations per node per step.** `queryCircle` defaulted `out` to a fresh ScratchSet and built a box literal | reuse one scratch set + allocation-free `queryCircleInto` | 1.06x in isolation (GC pressure removed) |
+
+Rejected on evidence: truncating the repulsion radius. 39% of pairs sit beyond 75% of
+the query range and contribute only ~16% of the total force, which looks like free
+money — but a 10% radius cut moved final node positions by **306 px**, i.e. 12x the
+required 24 px spacing. Force truncation changes the physics; it is not available as an
+optimisation.
+
+Methodology note that matters on this machine: single-sample timings swing by up to 2x
+(measured 621-898 ms for the same work). Every number above is either a same-process
+A/B with the variants alternating, or best-of-N over repeated runs.
+
 ## 6.04 Engine-level optimisation (2026-12-10)
 
 Profiling a tick showed where the time actually went: node forces were **71-77%**, and
