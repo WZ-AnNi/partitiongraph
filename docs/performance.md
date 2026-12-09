@@ -297,6 +297,37 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.04 Engine-level optimisation (2026-12-10)
+
+Profiling a tick showed where the time actually went: node forces were **71-77%**, and
+inside that step the **collision projection was 67%**. Both were algorithmic, not
+constant-factor, problems.
+
+| Fix | Measured effect |
+|---|---|
+| **Collision convergence tolerance.** The solver never terminated: after settling it still "resolved" pairs whose residual overlap was 1e-14..1e-8 world units (max measured 2.45e-13), so all 24 passes ran every frame pushing nodes by ~1e-13 units. A 1e-9 epsilon separates that residue from real overlap | 5k nodes: collision cost **69.1 -> 14.3 ms**; the regression suite's dense-packing case still converges to 0 violations |
+| **Repulsion hot-loop invariants.** The pair loop reloaded the node's position/mass/id per iteration and called `Math.max` per pair | force step **651 -> 329 ms** at 20k nodes |
+| **Zoom-aware contour resolution.** Contours were rasterised at full resolution across the cluster's world extent regardless of how many screen pixels it covered | zoom 0.1: **2.81x** faster; zoom 0.3: **1.77x**; zoom 1.0: **1.21x**; 0 invalid frames |
+
+Force-step A/B measured in the same process (median of several samples):
+
+| scale | before | after | speedup |
+|---|---:|---:|---:|
+| small (1k) | 15.1 ms | **7.7 ms** | 1.96x |
+| medium (5k) | 75.8 ms | **60.2 ms** | 1.26x |
+| large (20k) | 651.4 ms | **329.1 ms** | 1.98x |
+
+Two honesty notes:
+
+- The first attempt at the contour change used the snapshot's bounds as the reference
+  span. That value is camera-independent, so it barely changed anything (10-20%); the
+  real fix required plumbing the live zoom into the pipeline.
+- The collision epsilon has to sit *below* the tolerance the tests use to judge
+  penetration. Setting it at 1e-6 (matching the test's squared-distance tolerance)
+  broke the dense-packing regression: the solver declared victory at 121 residual
+  overlaps. 1e-9 is the value that both skips float residue and still resolves what the
+  suite considers penetrating.
+
 ## 6.05 Renderer CPU work at scale (Spiderweb)
 
 Measured in real Chrome with the renderer's own GPU clock and a CPU split, after the
