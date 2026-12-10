@@ -357,18 +357,29 @@ export class PartitionGraphEngine {
     if (this.pendingWorkerGeometry) {
       const reply = this.pendingWorkerGeometry;
       this.pendingWorkerGeometry = null;
-      this.lastPipeline = {
-        regions: reply.regions,
-        valid: reply.valid,
-        timings: reply.timings,
-        solverStatus: reply.solverStatus,
-        validRegionCount: reply.validRegionCount,
-      } as PipelineResult;
+      // Use the worker's complete result. Rebuilding a partial object here and casting
+      // it to PipelineResult is what left clusterVersions undefined and crashed the
+      // incremental path on the following frame.
+      this.lastPipeline = reply.result;
       this.lastConsumedWorkerId = reply.id;
     }
 
     // 2. Main-thread work: forces + cluster layout only.
-    const frame = this.tick({ ...options, regions: false });
+    //
+    // `regions: false` makes the synchronous path skip geometry AND validation, which
+    // would leave the frame with `valid: false` and an empty validation record ("nothing
+    // was checked"). That is wrong for this path: geometry IS available here -- it simply
+    // came from the worker one frame ago. Re-attach the published pipeline so the frame
+    // carries the worker's real validation verdict.
+    const base = this.tick({ ...options, regions: false });
+    const published = this.lastPipeline;
+    // EngineFrame is immutable, so publish a frame that carries the worker's geometry and
+    // its real validation verdict (the synchronous part had regions disabled and would
+    // otherwise report "nothing was checked").
+    const frame =
+      published && options.regions !== false
+        ? { ...base, regions: published.regions, validation: published.validation, valid: published.valid }
+        : base;
 
     // 3. Dispatch geometry for THIS snapshot; do not await.
     if (options.regions !== false) {

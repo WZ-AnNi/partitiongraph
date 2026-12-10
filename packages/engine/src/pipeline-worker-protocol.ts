@@ -49,8 +49,28 @@ export interface PipelineRequest {
 
 export interface PipelineResponse {
   readonly id: number;
+  /**
+   * Full pipeline result, not a hand-picked subset.
+   *
+   * The engine stores this as `lastPipeline` and its incremental path reads
+   * `clusterVersions`, `collapsedClusters` and `collapseReasons` from it. An earlier
+   * version of this protocol shipped only regions/valid/timings and cast the reply to
+   * `PipelineResult`; the cast hid the missing fields until `clusterVersionsChanged()`
+   * threw "Cannot read properties of undefined (reading 'get')" on the next frame.
+   * Sending the whole result removes the possibility of that class of bug.
+   */
+  readonly result: PipelineResult;
   readonly regions: PipelineResult["regions"];
   readonly valid: boolean;
+  /**
+   * The validator's full verdict for this geometry.
+   *
+   * The pipeline computes it, and the main thread must publish it: without it a frame
+   * shows `valid: true` with no record of WHAT was checked, which made the playground
+   * display "no geometry validated this frame" and hid the real spacing numbers. It is
+   * small (a handful of violation records), so there is no reason to drop it.
+   */
+  readonly validation: PipelineResult["validation"];
   readonly timings: PipelineResult["timings"];
   readonly solverStatus: PipelineResult["solverStatus"];
   readonly validRegionCount: number;
@@ -124,8 +144,10 @@ export async function handlePipelineRequest(
   const result = await run(unpackPipelineInput(request.input), request.options);
   return {
     id: request.id,
+    result,
     regions: result.regions,
     valid: result.valid,
+    validation: result.validation,
     timings: result.timings,
     solverStatus: result.solverStatus,
     validRegionCount: result.validRegionCount,

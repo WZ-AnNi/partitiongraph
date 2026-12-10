@@ -27,7 +27,7 @@ const WORKER_SRC =
   'parentPort.on("message", (q) => {' +
   '  const snap = m.unpackPipelineInput(q.input);' +
   '  const r = m.runRegionPipeline(snap, q.options, null);' +
-  '  parentPort.postMessage({ id: q.id, regions: r.regions, valid: r.valid, timings: r.timings, solverStatus: r.solverStatus, validRegionCount: r.validRegionCount });' +
+  '  parentPort.postMessage({ id: q.id, result: r, regions: r.regions, valid: r.valid, validation: r.validation, timings: r.timings, solverStatus: r.solverStatus, validRegionCount: r.validRegionCount });' +
   '}); })();';
 
 function attach(engine: PartitionGraphEngine): PipelineWorkerClient {

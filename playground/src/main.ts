@@ -3,6 +3,7 @@ import { generateDataset, DATASET_SCALES, type DatasetScale } from "@partitiongr
 import { visibleEdges, type RendererAdapter, type RenderFrame } from "@partitiongraph/renderer";
 import { FpsMeter } from "@partitiongraph/benchmark";
 import { ComputePanel } from "./compute-panel";
+import { createGeometryWorkerClient } from "./geometry-worker";
 
 /**
  * Playground shell.
@@ -34,6 +35,12 @@ let engine: PartitionGraphEngine | null = null;
 let computePanel: ComputePanel | null = null;
 let adapter: RendererAdapter | null = null;
 let currentBackend: BackendName = "pixi";
+/** Geometry worker, attached lazily the first time the toggle is enabled. */
+let geometryWorker: ReturnType<typeof createGeometryWorkerClient> | null = null;
+/** Whether the overlapped geometry pipeline is currently active. */
+let geometryWorkerEnabled = false;
+/** Whether the last frame's geometry came from the worker (diagnostics). */
+let lastGeometrySource: "inline" | "worker" = "inline";
 let datasetMeta: { checksum: number; nodes: number; edges: number; clusters: number } | null = null;
 
 const fps = new FpsMeter();
@@ -56,6 +63,7 @@ const els = {
   spacingOut: document.getElementById("spacing-out") as HTMLOutputElement,
   showHard: document.getElementById("show-hard") as HTMLInputElement,
   hideCross: document.getElementById("hide-cross") as HTMLInputElement,
+  geometryWorker: document.getElementById("geometry-worker") as HTMLInputElement,
   scenario: document.getElementById("scenario") as HTMLSelectElement,
   startBench: document.getElementById("start-bench") as HTMLButtonElement,
   stopBench: document.getElementById("stop-bench") as HTMLButtonElement,
@@ -250,6 +258,9 @@ function renderMetrics(f: ReturnType<PartitionGraphEngine["tick"]>): void {
     // Real GPU duration when the backend can measure it (WebGPU timestamp-query);
     // explicitly "not measured" otherwise — never a wall-clock number mislabelled.
     ["GPU frame", stats ? (stats.gpuFrameMs != null ? `${stats.gpuFrameMs.toFixed(3)} ms` : "not measured") : "n/a"],
+    // Where this frame's region geometry was computed. Honest label: "inline" means the
+    // main thread paid for it, "worker" means it arrived from the geometry worker.
+    ["Geometry", lastGeometrySource],
     ["Checksum", datasetMeta ? String(datasetMeta.checksum) : "—"],
   ];
   els.metrics.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
@@ -257,14 +268,22 @@ function renderMetrics(f: ReturnType<PartitionGraphEngine["tick"]>): void {
 
 function renderValidation(f: ReturnType<PartitionGraphEngine["tick"]>): void {
   const v = f.validation;
-  const ok = v.valid;
-  const pill = ok
-    ? '<span class="pill ok">● Geometry valid</span>'
-    : '<span class="pill bad">● ISOLATION FAILED</span>';
+  // Three states, not two: a frame that produced no geometry has NOT failed isolation --
+  // it simply has nothing to check. Reporting it as "ISOLATION FAILED" is a false alarm
+  // (it was exactly the symptom of the geometry-worker path, where the synchronous part
+  // of the frame runs with regions disabled).
+  // The engine can publish a frame before any geometry exists; treat a missing
+  // validation record as "nothing checked" rather than throwing on the frame path.
+  const checked = v !== undefined && ((v.pairsChecked ?? 0) > 0 || (v.violations?.length ?? 0) > 0);
+  const pill = !checked
+    ? '<span class="pill">● no geometry validated this frame</span>'
+    : v.valid
+      ? '<span class="pill ok">● Geometry valid</span>'
+      : '<span class="pill bad">● ISOLATION FAILED</span>';
   const detail: string[] = [];
-  detail.push(`<div>min observed spacing: ${Number.isFinite(v.minimumObservedSpacing) ? v.minimumObservedSpacing.toFixed(3) : "n/a"} px (required ${engine!.minimumSpacing})</div>`);
-  detail.push(`<div>pairs checked: ${v.pairsChecked} · solver: ${f.solverStatus}</div>`);
-  if (v.violations.length > 0) {
+  detail.push(`<div>min observed spacing: ${Number.isFinite(v?.minimumObservedSpacing) ? v!.minimumObservedSpacing.toFixed(3) : "n/a"} px (required ${engine!.minimumSpacing})</div>`);
+  detail.push(`<div>pairs checked: ${v?.pairsChecked ?? 0} · solver: ${f.solverStatus}</div>`);
+  if ((v?.violations?.length ?? 0) > 0) {
     const shown = v.violations.slice(0, 5);
     detail.push('<ul class="violation-list">');
     for (const viol of shown) detail.push(`<li>${viol.reason}: regions ${viol.regionIds.join(" ↔ ")} — ${viol.detail}</li>`);
@@ -294,14 +313,24 @@ async function animate(): Promise<void> {
     const viewport = { ...engine.viewport, width: els.host.clientWidth, height: els.host.clientHeight };
     const target = computePanel ? await computePanel.resolveFrameBackend() : null;
     engine.setComputeBackend(target?.backend ?? null);
-    const f = target && target.backend ? await engine.tickAsync({ viewport }) : engine.tick({ viewport });
+    // Geometry worker takes precedence: it changes WHERE geometry is computed, which is
+    // independent of which compute backend the force step uses. tickAsyncOverlapped
+    // still runs the force backend inside its synchronous part.
+    const f =
+      geometryWorkerEnabled && geometryWorker
+        ? await engine.tickAsyncOverlapped({ viewport })
+        : target && target.backend
+          ? await engine.tickAsync({ viewport })
+          : engine.tick({ viewport });
+    lastGeometrySource = geometryWorkerEnabled && geometryWorker ? "worker" : "inline";
     adapter.applyFrame(framePayload(f));
     lastDisplayEpoch = displayEpoch;
     renderMetrics(f);
     renderValidation(f);
     if (benchRunning) collectBenchSample(f);
   } catch (err) {
-    showError(`frame failed: ${err instanceof Error ? err.message : String(err)}`);
+    const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+    showError(`frame failed: ${detail}`);
   } finally {
     frameBusy = false;
   }
@@ -363,6 +392,34 @@ function renderComparison(): void {
 // ---------------------------------------------------------------------------
 // UI wiring
 // ---------------------------------------------------------------------------
+
+/**
+ * Attach/detach the out-of-process geometry pipeline.
+ *
+ * The worker is created lazily so a user who never enables it pays nothing. Detaching
+ * leaves the engine on the synchronous path (tickAsyncOverlapped falls back when no
+ * worker is attached), so the toggle is always safe to flip.
+ */
+async function toggleGeometryWorker(enabled: boolean): Promise<void> {
+  if (!engine) return;
+  if (enabled) {
+    if (!geometryWorker) {
+      try {
+        geometryWorker = createGeometryWorkerClient();
+      } catch (err) {
+        showError(`geometry worker unavailable: ${err instanceof Error ? err.message : String(err)}`);
+        els.geometryWorker.checked = false;
+        return;
+      }
+    }
+    engine.setGeometryWorker(geometryWorker);
+    geometryWorkerEnabled = true;
+  } else {
+    engine.setGeometryWorker(null);
+    geometryWorkerEnabled = false;
+    lastGeometrySource = "inline";
+  }
+}
 
 function setupUi(): void {
   computePanel = new ComputePanel(
@@ -427,6 +484,10 @@ function setupUi(): void {
     if (!adapter) return;
     const theme = adapter.getTheme?.() ?? null;
     if (theme) adapter.setTheme({ ...theme, showHardBoundary: els.showHard.checked });
+  });
+
+  els.geometryWorker.addEventListener("change", () => {
+    void toggleGeometryWorker(els.geometryWorker.checked);
   });
 
   els.hideCross.addEventListener("change", () => {

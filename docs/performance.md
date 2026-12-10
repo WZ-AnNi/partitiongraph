@@ -297,6 +297,51 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+### Browser wiring, and two bugs it exposed
+
+Attaching the worker to the playground surfaced two real defects that the Node tests
+could not see. Both were *my* bugs from the previous round, hidden by type assertions.
+
+**1. The protocol dropped validation, so frames claimed to be unvalidated.**
+
+`PipelineResponse` carried `{ regions, valid, timings }` but not `validation`. The
+playground therefore showed `ISOLATION FAILED` with `pairs checked: 0` — the validator
+*had* run in the worker, its verdict simply never crossed the boundary. Fixed by
+carrying the validation record.
+
+That in turn exposed a UI flaw that predates this work: `emptyValidation()` returns
+`valid: false`, so "no geometry was checked this frame" rendered as "ISOLATION FAILED".
+The panel now distinguishes three states (not validated / valid / failed) instead of
+reusing the failure style for a non-event.
+
+**2. The reply was a hand-picked subset cast to `PipelineResult`.**
+
+The engine keeps the worker reply as `lastPipeline` and its incremental path reads
+`clusterVersions` from it. The protocol never sent that field, and `as PipelineResult`
+silenced the compiler. The next frame threw:
+
+```
+TypeError: Cannot read properties of undefined (reading 'get')
+  at PartitionGraphEngine.clusterVersionsChanged
+```
+
+Fixed by transporting the **complete** `PipelineResult` instead of reconstructing a
+partial object. Pinned by `tests/regression/worker-result-completeness.test.ts`, which
+runs 10 overlapped frames and would throw immediately if a field went missing again.
+
+### Measured in the browser (medium dataset)
+
+| metric | inline | worker |
+|---|---:|---:|
+| Core tick | 68.4 ms | **40.4 ms** |
+| FPS | 18.0 | 18.2 |
+
+**Core tick improves 1.7x; FPS does not move** — in this headless SwiftShader setup the
+renderer, not the engine, is the frame-rate limit at medium scale. The verification
+script therefore asserts on geometry correctness and the engine metric, not on FPS,
+and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
+immediately after the toggle.
+
 ## 6.000 Overlapped geometry pipeline (shipped)
 
 `engine.tickAsyncOverlapped()` runs the region pipeline in a worker while the main

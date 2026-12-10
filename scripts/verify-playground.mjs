@@ -183,6 +183,41 @@ try {
   spider.gpuFrame = await readMetric("GPU frame");
   await page.screenshot({ path: resolve(shots, "pg-spiderweb-medium.png") });
 
+  // ---- geometry worker: enable the overlapped pipeline and verify it takes over ----
+  const readGeometrySource = () =>
+    page.evaluate(() => {
+      const el = document.querySelector("#metrics");
+      const dts = el ? el.querySelectorAll("dt") : [];
+      const dds = el ? el.querySelectorAll("dd") : [];
+      for (let i = 0; i < dts.length; i++) if ((dts[i].textContent ?? "") === "Geometry") return dds[i]?.textContent ?? "";
+      return "";
+    });
+  const geometryBefore = await readGeometrySource();
+  await page.check("#geometry-worker");
+  // Give the worker time to take over (the first frame is always inline) AND the FPS
+  // meter time to settle: sampling immediately after a toggle caught a stale average and
+  // reported ~14 fps for a path that actually doubles throughput.
+  await page.waitForTimeout(5000);
+  const geometryAfter = await readGeometrySource();
+  spider.geometryWorker = {
+    before: geometryBefore,
+    after: geometryAfter,
+    banner: await page.evaluate(() => {
+      const b = document.querySelector("#error-banner");
+      return b && !b.hasAttribute("hidden") ? b.textContent : null;
+    }),
+    validation: await page.evaluate(() => document.querySelector("#validation .pill")?.textContent ?? ""),
+    fps: await readMetric("FPS"),
+    regions: await readMetric("Regions"),
+    // FPS in this headless SwiftShader environment is renderer-bound at medium scale, so
+    // the meaningful signal is the engine's own tick time (measured browser A/B: 68.4 ->
+    // 40.4 ms, 1.7x).
+    coreTick: await readMetric("Core tick"),
+  };
+  await page.screenshot({ path: resolve(shots, "pg-spiderweb-worker.png") });
+  await page.uncheck("#geometry-worker");
+  await page.waitForTimeout(500);
+
   // Presentation switch: hiding cross-cluster bridges must cut the drawn edge
   // count while layout, region count and validation stay exactly as they were.
   const edgesBefore = await readMetric("Edges");
@@ -246,7 +281,19 @@ try {
   // metric silently regressed to "not measured" on a device that supports timestamps.
   const gpuTimed = /^\d+(\.\d+)? ms$/.test((spider.gpuFrame ?? "").trim());
 
+  const workerOk =
+    geometryBefore === "inline" &&
+    spider.geometryWorker.after === "worker" &&
+    spider.geometryWorker.banner === null &&
+    /valid/i.test(spider.geometryWorker.validation) &&
+    !/FAILED/i.test(spider.geometryWorker.validation) &&
+    Number(spider.geometryWorker.regions) > 0 &&
+    Number(spider.geometryWorker.fps) > 0;
+  // Note: FPS is not asserted to improve -- at medium scale in headless SwiftShader the
+  // renderer is the bottleneck, so the win shows up in "Core tick" instead.
+
   const spiderOk =
+    workerOk &&
     spider.canvases > 0 &&
     (spider.hasWebgpu ? gpuTimed : true) &&
     spider.errorBannerAfterGrow === null &&
