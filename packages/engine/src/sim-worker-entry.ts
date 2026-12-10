@@ -32,15 +32,27 @@ function packFrame(tickMs: number): SimFrame {
   // Contours: [regionId, count, x0,y0, x1,y1, ...] so the main thread can rebuild
   // RegionGeometry without cloning the object graph.
   let total = 0;
-  for (const r of regions) total += 2 + r.visualContour.length * 2;
+  for (const r of regions) {
+    total += 2 + r.visualContour.length * 2;
+    total += 2 + r.hardBoundary.length * 2;
+  }
   const contours = new Float32Array(total);
-  let o = 0;
+  const hardBoundaries = new Float32Array(total);
+  let o = 0, h = 0;
   for (const r of regions) {
     contours[o++] = r.regionId;
     contours[o++] = r.visualContour.length;
     for (const p of r.visualContour) { contours[o++] = p.x; contours[o++] = p.y; }
+    hardBoundaries[h++] = r.regionId;
+    hardBoundaries[h++] = r.hardBoundary.length;
+    for (const p of r.hardBoundary) { hardBoundaries[h++] = p.x; hardBoundaries[h++] = p.y; }
   }
-  return { version: snap.version, tickMs, nodeCount: n, nodeData, edgeCount: snap.edges.length, contours, regionCount: regions.length };
+  const centroids = new Float32Array(snap.clusters.length * 2);
+  for (let i = 0; i < snap.clusters.length; i++) {
+    centroids[i * 2] = snap.clusters[i].centroidX;
+    centroids[i * 2 + 1] = snap.clusters[i].centroidY;
+  }
+  return { version: snap.version, tickMs, nodeCount: n, nodeData, edgeCount: snap.edges.length, contours, hardBoundaries, centroids, regionCount: regions.length };
 }
 
 function loop(): void {
@@ -52,7 +64,7 @@ function loop(): void {
       const ms = performance.now() - t0;
       if (pendingTicks > 0) pendingTicks--;
       const frame = packFrame(ms);
-      scope.postMessage({ type: "frame", frame }, [frame.nodeData.buffer, frame.contours.buffer]);
+      scope.postMessage({ type: "frame", frame }, [frame.nodeData.buffer, frame.contours.buffer, frame.hardBoundaries.buffer, frame.centroids.buffer]);
     } catch (err) {
       scope.postMessage({ type: "error", message: "tick: " + (err instanceof Error ? err.stack : String(err)) });
       running = false;

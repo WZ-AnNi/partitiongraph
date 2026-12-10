@@ -30,8 +30,8 @@ export class SimulationWorkerClient {
 
   onFrame(cb: (frame: SimFrame) => void): void { this.onFrameCb = cb; }
 
-  init(nodeData: Float32Array, edgeEnds: Int32Array, edgeWeights: Float32Array, width: number, height: number): void {
-    const cmd: SimCommand = { type: "init", nodeData, edgeEnds, edgeWeights, clusterCentres: new Float32Array(0), width, height };
+  init(nodeData: Float32Array, edgeEnds: Int32Array, edgeWeights: Float32Array, clusters: Float32Array, width: number, height: number): void {
+    const cmd: SimCommand = { type: "init", nodeData, edgeEnds, edgeWeights, clusters, width, height };
     this.worker.postMessage(cmd, [nodeData.buffer, edgeEnds.buffer, edgeWeights.buffer]);
   }
 

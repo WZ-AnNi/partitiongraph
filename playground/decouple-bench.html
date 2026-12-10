@@ -1,0 +1,50 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Decoupled Render Bench</title>
+<style>html,body{margin:0;background:#0b0d12;overflow:hidden}#host{width:100vw;height:100vh}</style>
+</head><body><div id="host"></div>
+<script type="module">
+import { SpiderwebAdapter } from "/@fs/D:/Dev-Project/t/partitiongraph/packages/renderer-spiderweb/src/index.ts";
+import { SimulationWorkerClient, SimFrameAdapter } from "/@fs/D:/Dev-Project/t/partitiongraph/packages/engine/src/index.ts";
+
+window.__bench = async (initPayload) => {
+  const host = document.getElementById("host");
+  const renderer = new SpiderwebAdapter();
+  await renderer.initialize({ container: host, handlers: {} });
+  renderer.resize(1280, 800, 1);
+  const client = new SimulationWorkerClient();
+  client.init(
+    new Float32Array(initPayload.nodeData),
+    new Int32Array(initPayload.edges),
+    new Float32Array(initPayload.weights),
+    new Float32Array(initPayload.clusters),
+    1280, 800
+  );
+  client.run(-1);
+  const adapter = new SimFrameAdapter();
+  adapter.init(
+    { type: "init", nodeData: new Float32Array(initPayload.nodeData),
+      edgeEnds: new Int32Array(initPayload.edges), edgeWeights: new Float32Array(initPayload.weights),
+      clusters: new Float32Array(initPayload.clusters), width: 1280, height: 800 },
+    new Int32Array(initPayload.edges)
+  );
+  const viewport = { x: 0, y: 0, zoom: 1, width: 1280, height: 800, dpr: 1 };
+  let frames = 0, renders = 0, lastVersion = -1;
+  const t0 = performance.now();
+  await new Promise((resolve) => {
+    const tick = () => {
+      renders++;
+      const f = client.latestFrame;
+      if (f && f.version !== lastVersion) {
+        lastVersion = f.version; frames++;
+        renderer.applyFrame(adapter.adapt(f, viewport, frames === 1));
+      }
+      if (performance.now() - t0 > 3000) resolve(); else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const secs = (performance.now() - t0) / 1000;
+  const out = { renderFps: renders / secs, simFps: frames / secs, drawnNodes: renderer.stats.drawnNodes };
+  client.dispose(); renderer.destroy();
+  return out;
+};
+</script></body></html>

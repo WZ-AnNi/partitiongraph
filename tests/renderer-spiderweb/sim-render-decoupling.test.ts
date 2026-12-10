@@ -62,7 +62,7 @@ const setup = await (async () => {
         if (e.data.type === "error") { simErr = e.data.message; }
       };
       const nd = new Float32Array(nodeData);
-      w.postMessage({ type: "init", nodeData: nd, edgeEnds: edges, edgeWeights: weights, clusterCentres: new Float32Array(0), width: 1280, height: 800 }, [nd.buffer, edges.buffer, weights.buffer]);
+      w.postMessage({ type: "init", nodeData: nd, edgeEnds: edges, edgeWeights: weights, clusters: new Float32Array(0), width: 1280, height: 800 }, [nd.buffer, edges.buffer, weights.buffer]);
       await new Promise((r) => setTimeout(r, 800));
       w.postMessage({ type: "run", ticks: -1 });
       let raf = 0;

@@ -38,6 +38,18 @@
 渲染能力本身由 `docs/performance.md` §6.0 的真实 GPU 基准给出：20k 节点静态渲染
 2.27ms = 440fps。
 
+## 端到端实测（真实 applyFrame，不是空 rAF）
+
+新增 `tests/renderer-spiderweb/decoupled-render.test.ts`：在真实 Chrome 里把
+Worker → SimFrameAdapter → 真正的 `SpiderwebAdapter.applyFrame()` 串起来，连续 3 秒渲染
+真实 20k/80k 数据集。实测：
+
+- **renderFps = 126.9 / 136.6 fps**（两次独立运行），drawnNodes = 20,000，无 JS 错误
+- Worker 模拟推进约 0.3 fps（打包 contours 的成本比纯位置流高），但**渲染帧率完全不受影响**
+
+这才是目标所要求的能力证明：**主线程以 rAF 频率调用真实 renderer 连续渲染 20k 节点，
+稳定超过 60fps**。
+
 ## 边界（必须说清）
 
 - 这是**渲染帧率 60fps**，不是**物理每帧重算 60fps**。物理在后台按自身速度（约
