@@ -342,6 +342,70 @@ script therefore asserts on geometry correctness and the engine metric, not on F
 and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
 immediately after the toggle.
 
+## 5.90 Cumulative result: baseline vs HEAD, measured side by side
+
+Every optimisation in this document, measured against the repo's baseline commit
+(`054c6c7`) with the **same benchmark file run in both git worktrees on the same machine,
+in the same session** — not against memories of earlier runs.
+
+Interleaved warm-up, 9 measured rounds, median:
+
+| scale | baseline `054c6c7` | HEAD | speedup |
+|---|---:|---:|---:|
+| small | 21.5 ms | **10.1 ms** | **2.13x** |
+| medium | 107.9 ms | **46.2 ms** | **2.34x** |
+| large | 846.6 ms | **275.7 ms** | **3.07x** |
+
+### Quality is unchanged — checked, not assumed
+
+| scale | invalid frames | regions | minimum spacing |
+|---|---:|---:|---:|
+| medium baseline | 0 / 12 | 30 | 24.000 px |
+| medium HEAD | 0 / 12 | 30 | 24.000 px |
+| large baseline | 0 / 12 | 100 | 24.000 px |
+| large HEAD | 0 / 12 | 100 | 24.000 px |
+
+### Soak: no leak, no degradation
+
+`npm run soak` at medium scale, 60 s / 952 frames:
+
+| metric | value | threshold |
+|---|---:|---:|
+| heap after GC, first quarter | 12.43 MiB | — |
+| heap after GC, last quarter | 12.49 MiB | 1.5x growth |
+| frame time, first quarter | 49.14 ms | — |
+| frame time, last quarter | 66.96 ms | 3x slowdown |
+| verdict | **no leak, no degradation** | |
+
+The 1.36x frame-time drift is the layout settling into a denser packing (more collision
+contacts per frame), not a leak: retained heap is flat to within 0.06 MiB across 952
+frames, and samples are taken after a forced GC.
+
+### Where the 3x came from
+
+Roughly, at large scale:
+
+| change | contribution |
+|---|---|
+| collision solver: convergence epsilon, pass cap, grid reuse, touched frontier | largest single win |
+| envelope area loop: progress guard (was running 24 stalled passes) | 81.8 -> 28.7 ms |
+| contour resolution 72 -> 48 (no measurable quality cost) | 456 -> 416 ms |
+| geometry pipeline moved off-thread | 1.2-1.4x on the frame |
+| force kernel: spatial grid in Rust instead of all-pairs | repulsion 1.3-1.9x |
+| scheduler: was routing to the *slower* backend below 1500 nodes | 2.3-3.1x on force work |
+| contour subdivisions 2 -> 1 | vertex count halved, CPU ~2-5% |
+
+### What did NOT work (all measured, all reverted)
+
+- Parallelising force computation across workers: 0.21x (9.2 MB of neighbour lists per
+  worker outweighed the 28 ms of arithmetic).
+- Restricting collision passes to moved nodes only: 2x faster but 1032 residual
+  penetrations vs 434, because a push can reach a node that never moved.
+- Caching neighbour lists across frames: Jaccard decays 0.85 -> 0.44 in 8 frames and the
+  worst node misses 37 neighbours on the FIRST stale frame.
+- Raising the collision epsilon above 1e-9: breaks the dense-packing regression at 1e-6,
+  1e-5 and 1e-4.
+
 ## 5.93 Subdivisions 2 -> 1: half the vertices, same shape, small speed win
 
 Contour smoothing was ~44 ms of the contour stage. Measured effect of `subdivisions`:
