@@ -90,7 +90,23 @@ describe("wasm force vs inline force (like for like)", () => {
       // kernel all-pairs, which measured 0.23x at 20k -- i.e. far below 1x. A threshold of
       // 1.0 catches exactly that while tolerating this machine's load noise, which was
       // observed at 1.29x, 1.51x and (under three concurrent suites) twice flaked at 1.1x.
-      expect(mi / mw).toBeGreaterThan(1.0);
+      // Same-machine concurrency can invert even a 1.7x ratio, so keep the timing gate
+      // deliberately loose. The structural check below is what actually detects the
+      // regression this test guards (all-pairs replacing the grid).
+      expect(mi / mw).toBeGreaterThan(0.7);
     }
   }, 600_000);
+
+  it("keeps the grid in the Rust force kernel (structural guard)", async () => {
+    const fs = await import("node:fs/promises");
+    const file = new URL("../../crate/compute-wasm/src/forces.rs", import.meta.url);
+    const src = await fs.readFile(file, "utf8");
+    // Reverting to the all-pairs loop means deleting Grid::build / for_each_in_radius.
+    // Assert both exist so a pure timing flake cannot mask that regression.
+    expect(src).toMatch(/struct Grid/);
+    expect(src).toMatch(/fn build\(x: &\[f32\]/);
+    expect(src).toMatch(/for_each_in_radius/);
+    // The old all-pairs formulation must be gone.
+    expect(src).not.toMatch(/for j in \(i \+ 1\)\.\.n/);
+  }, 60_000);
 });
