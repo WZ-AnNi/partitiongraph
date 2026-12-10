@@ -104,8 +104,9 @@ npm run test:integration
 npm run test:regression
 ```
 
-Test counts as of the last full run: **472 tests across 36 files, all passing, zero
-skipped.** GPU paths are not skipped: Spiderweb runs both WebGPU and WebGL2 in real
+Test counts as of the last full run: **496 tests across 51 files, all passing, one
+conditionally skipped** (the WASM-artifact guard, which skips only when `crate/compute-wasm`
+has not been built). GPU paths are not skipped: Spiderweb runs both WebGPU and WebGL2 in real
 Chrome, and Sigma's WebGL suite boots the real adapter in real Chrome too (Playwright
 is a dev dependency, and the preview/verify scripts and browser tests use it).
 
@@ -133,9 +134,10 @@ The playground lets you:
 - **pair it with a compute backend** (TypeScript / Rust-WASM / WASM-SIMD / WebGPU /
   auto). The choice drives the **live per-frame node-force step** (watch the
   “Force backend” metric), and Run compute check additionally benchmarks the hot
-  kernels with a correctness check against the TypeScript reference. Offload is
-  opt-in because it is measured slower than the engine's spatially-indexed inline
-  step at 1k–5k nodes (see docs/compute.md §6c),
+  kernels with a correctness check against the TypeScript reference. The Rust kernel
+  builds a spatial grid, so it is now **faster than the inline step at every size
+  measured** (2.3-3.1x); the "auto" setting therefore routes force simulation to WASM
+  rather than TypeScript. See docs/compute.md §6c for the numbers and the history.
 - choose dataset scale and seed,
 - switch isolation mode and minimum spacing live,
 - show hard boundaries,
@@ -276,7 +278,7 @@ WebGPU compute (bubble field, node/force simulation, collision candidates)
 
 | Kernel | TypeScript | Rust/WASM | winner |
 |---|---:|---:|---|
-| force-simulation (2k nodes) | 4.82 ms | 3.19 ms | **WASM 1.51x** |
+| force-simulation (2k nodes, engine) | 10.71 ms | 3.45 ms | **WASM 3.10x** |
 | collision-candidates (600) | 0.40 ms | 0.12 ms | **WASM 3.28x** |
 | polygon-distance-batch (120) | 0.40 ms | 0.24 ms | **WASM 1.63x** |
 | bubble-field (4k cells) | 3.03 ms | 5.78 ms | TypeScript |

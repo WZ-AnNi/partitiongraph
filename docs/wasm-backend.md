@@ -208,6 +208,13 @@ dependency. An engine without the proposal rejects it at validation time.
 
 ### Measured scalar vs SIMD (2000 nodes, 15 samples, median)
 
+**Note on these numbers:** they compare the scalar and SIMD artifacts against the
+TypeScript *reference kernel*, which evaluates all n(n-1)/2 pairs. The shipped Rust
+kernel now builds a spatial grid, so its absolute force timings are much lower than
+the "scalar" column here (3.45 ms vs the inline engine step's 10.71 ms at 2,000 nodes
+— 3.10x). The scalar-vs-SIMD RATIO below is still meaningful; the absolute values are
+historical.
+
 | Kernel | TS | scalar | SIMD | SIMD vs scalar | SIMD exactness |
 |---|---|---|---|---|---|
 | force-simulation | 4.83 ms | 3.22 ms | 3.19 ms | 1.01× | 100% exact |

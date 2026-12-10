@@ -159,6 +159,29 @@ Stated plainly rather than glossed over:
 | Hybrid scheduler | **Met** | Policy crossovers replaced with measured values; `ComputeIntegration` wires it into the engine with sticky demotion for any backend that fails verification. |
 | "Never trade correctness for speed" | **Met** | A demo arch-backend that fails verification is permanently demoted; `constraint-projection` is pinned to a trusted CPU backend; GPU is forbidden for validity-critical work. |
 
+### Engine performance: baseline vs current (measured side by side)
+
+The table below measures ISOLATED KERNELS against the deliberately naive TypeScript
+reference. That is the right basis for judging a kernel port, but it says nothing about
+the engine, which uses different algorithms. For the engine, the number that matters:
+
+| scale | baseline `054c6c7` | current | speedup |
+|---|---:|---:|---:|
+| small (1k nodes) | 21.5 ms | **10.1 ms** | **2.13x** |
+| medium (5k) | 107.9 ms | **46.2 ms** | **2.34x** |
+| large (20k) | 846.6 ms | **275.7 ms** | **3.07x** |
+
+Measured by running the same benchmark file in both git worktrees on the same machine in
+the same session. Quality is unchanged: 0 invalid frames, same region counts, minimum
+spacing exactly 24.000 px at every scale in both versions. A 60 s / 952-frame soak reports
+retained heap flat at 12.4 MiB (threshold 1.5x growth) and no sustained degradation.
+
+On the engine specifically, WASM force simulation is **3.10x** faster than the inline
+spatially-indexed step at 2,000 nodes (3.45 vs 10.71 ms), because the Rust kernel now
+builds a spatial grid instead of evaluating all n(n-1)/2 pairs. Full detail, including the
+four optimisation attempts that were measured and reverted, is in
+[docs/performance.md](performance.md).
+
 ### Measured compute results
 
 **Node, 28 cores, 2,000 nodes / 8 clusters** (raw: `bench-results/compute-bench.json`):
