@@ -208,6 +208,8 @@ function compile(gl: WebGL2RenderingContext, vert: string, frag: string, label: 
   };
 }
 
+import { viewportRect } from "./frustum.js";
+
 export class WebGl2Backend {
   readonly kind = "webgl2" as const;
   private readonly gl: WebGL2RenderingContext;
@@ -260,6 +262,12 @@ export class WebGl2Backend {
     return backend;
   }
 
+  /** Clip transform used for the last viewport cull (camera changes re-pack buffers). */
+  private cullClipKey = "";
+  /** Effective draw counts after 2D viewport culling. */
+  private culledFillVerts = 0;
+  private culledStrokeCount = 0;
+
   get lastDrawCalls(): number {
     return this.drawCalls;
   }
@@ -307,6 +315,13 @@ export class WebGl2Backend {
     const gl = this.gl;
     const upload = opts.upload !== false;
     if (upload) this.uploadedRevision = scene.revision;
+    // Viewport culling depends on the camera, so a pan/zoom must re-pack even when the
+    // scene content is unchanged (which is exactly when `upload` is false).
+    const clipKey = uniforms.clip.join(",");
+    const cullChanged = clipKey !== this.cullClipKey;
+    const repack = upload || cullChanged;
+    if (cullChanged) this.cullClipKey = clipKey;
+    const cullRect = viewportRect(uniforms.clip, uniforms.size[0], uniforms.size[1], 2);
     gl.clearColor(background[0], background[1], background[2], background[3]);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(null);
@@ -324,17 +339,33 @@ export class WebGl2Backend {
       const p = this.fillProgram;
       gl.useProgram(p.program);
       setUniforms(p);
-      const verts = scene.fillVertexCount;
       let buf = this.buffers.get("fill") ?? null;
-      if (upload) {
-        const data = new Float32Array(verts * 3);
+      if (repack) {
+        // Keep only triangles whose bbox touches the viewport; drawArrays needs whole
+        // triangles, so test all three vertices at once and pack survivors contiguously.
+        const src = scene.fillXy;
+        const colors = scene.fillColor;
+        const data = new Float32Array(scene.fillVertexCount * 3);
         const u = new Uint32Array(data.buffer);
-        for (let i = 0; i < verts; i++) {
-          data[i * 3] = scene.fillXy[i * 2];
-          data[i * 3 + 1] = scene.fillXy[i * 2 + 1];
-          u[i * 3 + 2] = scene.fillColor[i];
+        let out = 0;
+        const rect = cullRect;
+        for (let t = 0; t + 2 < scene.fillVertexCount; t += 3) {
+          const x0 = src[t * 2], y0 = src[t * 2 + 1];
+          const x1 = src[(t + 1) * 2], y1 = src[(t + 1) * 2 + 1];
+          const x2 = src[(t + 2) * 2], y2 = src[(t + 2) * 2 + 1];
+          const minX = Math.min(x0, x1, x2), maxX = Math.max(x0, x1, x2);
+          const minY = Math.min(y0, y1, y2), maxY = Math.max(y0, y1, y2);
+          if (maxX < rect.minX || minX > rect.maxX || maxY < rect.minY || minY > rect.maxY) continue;
+          for (let k = 0; k < 3; k++) {
+            const vi = t + k;
+            data[out * 3] = src[vi * 2];
+            data[out * 3 + 1] = src[vi * 2 + 1];
+            u[out * 3 + 2] = colors[vi];
+            out++;
+          }
         }
-        buf = this.upload("fill", data, verts * 3);
+        this.culledFillVerts = out;
+        buf = this.upload("fill", data, out * 3);
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, buf!);
       gl.vertexAttribDivisor(0, 0);
@@ -343,12 +374,12 @@ export class WebGl2Backend {
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 12, 8);
-      gl.drawArrays(gl.TRIANGLES, 0, verts);
+      gl.drawArrays(gl.TRIANGLES, 0, this.culledFillVerts);
       draws++;
     }
 
     // ---- strokes / hard boundaries share the segment program ----
-    const drawSegments = (count: number, segs: Float32Array, colors: Uint32Array, name: string): void => {
+    const drawSegments = (count: number, segs: Float32Array, colors: Uint32Array, name: string, doCull = false): void => {
       if (count === 0) return;
       const p = this.segProgram;
       gl.useProgram(p.program);
@@ -358,19 +389,34 @@ export class WebGl2Backend {
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.vertexAttribDivisor(0, 0);
       let buf = this.buffers.get(name) ?? null;
-      if (upload) {
+      let drawn = count;
+      if (repack || (doCull && cullChanged)) {
         const data = new Float32Array(count * 8);
         const u = new Uint32Array(data.buffer);
+        const rect = cullRect;
+        let out = 0;
         for (let i = 0; i < count; i++) {
-          const b = i * 8;
-          data[b] = segs[i * 5];
-          data[b + 1] = segs[i * 5 + 1];
-          data[b + 2] = segs[i * 5 + 2];
-          data[b + 3] = segs[i * 5 + 3];
+          const ax = segs[i * 5], ay = segs[i * 5 + 1];
+          const bx = segs[i * 5 + 2], by = segs[i * 5 + 3];
+          if (doCull) {
+            const minX = ax < bx ? ax : bx, maxX = ax > bx ? ax : bx;
+            const minY = ay < by ? ay : by, maxY = ay > by ? ay : by;
+            if (maxX < rect.minX || minX > rect.maxX || maxY < rect.minY || minY > rect.maxY) continue;
+          }
+          const b = out * 8;
+          data[b] = ax;
+          data[b + 1] = ay;
+          data[b + 2] = bx;
+          data[b + 3] = by;
           data[b + 4] = segs[i * 5 + 4];
           u[b + 5] = colors[i];
+          out++;
         }
-        buf = this.upload(name, data, count * 8);
+        drawn = out;
+        if (name === "strokes") this.culledStrokeCount = drawn;
+        buf = this.upload(name, data, drawn * 8);
+      } else if (doCull && name === "strokes") {
+        drawn = this.culledStrokeCount;
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, buf!);
       gl.enableVertexAttribArray(1);
@@ -382,11 +428,11 @@ export class WebGl2Backend {
       gl.enableVertexAttribArray(3);
       gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 32, 20);
       gl.vertexAttribDivisor(3, 1);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, drawn);
       draws++;
     };
 
-    drawSegments(scene.strokeCount, scene.strokeSeg, scene.strokeColor, "strokes");
+    drawSegments(scene.strokeCount, scene.strokeSeg, scene.strokeColor, "strokes", true);
 
     // ---- nodes (also refresh the position texture the edge shader reads) ----
     if (scene.nodeCount > 0) {

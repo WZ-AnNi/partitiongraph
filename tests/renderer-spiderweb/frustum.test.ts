@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { viewportRect, cullSegmentsInto } from "../../packages/renderer-spiderweb/src/frustum.js";
+import { viewportRect, cullSegmentsInto, cullTrianglesInto } from "../../packages/renderer-spiderweb/src/frustum.js";
 
 describe("2d frustum culling", () => {
   it("maps a clip transform back to world space", () => {
@@ -58,5 +58,23 @@ describe("2d frustum culling", () => {
       if (!(hiX < rect.minX || loX > rect.maxX || hiY < rect.minY || loY > rect.maxY)) expected++;
     }
     expect(res.count).toBe(expected);
+  }, 60_000);
+
+  it("keeps whole triangles and never drops a visible one", () => {
+    const rect = { minX: -10, maxX: 10, minY: -10, maxY: 10 };
+    // 3 triangles: inside, crossing, fully outside. 9 floats each (3 verts x xyz).
+    const src = new Float32Array([
+      -5, -5, 1,  -4, -4, 1,  -4, -5, 1,
+      -20, 0, 1,  20, 0, 1,   0, 30, 1,
+      100, 100, 1, 110, 100, 1, 100, 110, 1,
+    ]);
+    const out = new Float32Array(src.length);
+    const res = cullTrianglesInto(src, 3, rect, out);
+    expect(res.count).toBe(2);
+    // A triangle that crosses the edge must keep ALL THREE vertices contiguous.
+    expect(res.out[9]).toBe(-20);
+    expect(res.out[12]).toBe(20);
+    expect(res.out[15]).toBe(0);
+    expect(res.out[17]).toBe(1);
   }, 60_000);
 });

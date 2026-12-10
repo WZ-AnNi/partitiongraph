@@ -271,7 +271,7 @@ interface Slot {
 }
 
 const U_UNIFORM = 0x40 | 0x08;
-import { cullSegmentsInto, viewportRect } from "./frustum.js";
+import { cullSegmentsInto, cullTrianglesInto, viewportRect } from "./frustum.js";
 
 const U_INSTANCE = 0x80 | 0x20 | 0x08;
 const U_RAW = 0x80 | 0x08;
@@ -317,6 +317,10 @@ export class WebGpuBackend {
   private culledStroke: Float32Array<ArrayBuffer> = new Float32Array(0);
   private culledStrokeCount = 0;
   private strokeCullKey = "";
+  /** Fill (triangle) cull scratch and cache key. Same idea as the outline cull. */
+  private culledFill: Float32Array<ArrayBuffer> = new Float32Array(0);
+  private culledFillVertexCount = 0;
+  private fillCullKey = "";
   /** Fill geometry revision resident in the GPU buffer. */
   private uploadedFillRevision = -1;
 
@@ -676,14 +680,21 @@ export class WebGpuBackend {
     };
     const hardSlot = writeSeg(scene.hardCount, scene.hardSeg, scene.hardColor, "hard");
 
-    // ---- region fills ----
-    const fv = scene.fillVertexCount;
-    const fillSlot = this.slot("fills", Math.max(16, fv * 12), U_INSTANCE);
-    if (fv > 0 && scene.fillRevision !== this.uploadedFillRevision) {
-      // Fill triangles are camera-independent too (world-space vertices).
-      this.device.queue.writeBuffer(fillSlot.buffer, 0, scene.fillInstance.subarray(0, fv * 3) as Float32Array<ArrayBuffer>);
+    // ---- region fills (with 2D viewport culling) ----
+    const fvTotal = scene.fillVertexCount;
+    const fillSlot = this.slot("fills", Math.max(16, fvTotal * 12), U_INSTANCE);
+    const fillCullKey = scene.fillRevision + ":" + uniforms.clip.join(",");
+    if (fvTotal > 0 && fillCullKey !== this.fillCullKey) {
+      const rect = viewportRect(uniforms.clip, uniforms.size[0], uniforms.size[1], 2);
+      const res = cullTrianglesInto(scene.fillInstance, Math.floor(fvTotal / 3), rect, this.culledFill);
+      this.culledFill = res.out;
+      this.culledFillVertexCount = res.count * 3;
+      this.fillCullKey = fillCullKey;
+      const view = new Float32Array(this.culledFill.buffer as ArrayBuffer, 0, this.culledFillVertexCount * 3);
+      this.device.queue.writeBuffer(fillSlot.buffer, 0, view);
       this.uploadedFillRevision = scene.fillRevision;
     }
+    const fillDrawCount = fvTotal > 0 ? this.culledFillVertexCount : 0;
 
     // ---- compute pass: transform + cull nodes on the GPU (always; camera may move) ----
     const cp = this.cullScratch;
@@ -749,11 +760,11 @@ export class WebGpuBackend {
       }],
     });
     let draws = 0;
-    if (fv > 0) {
+    if (fillDrawCount > 0) {
       render.setPipeline(this.fillPipeline);
       render.setBindGroup(0, this.fillBind);
       render.setVertexBuffer(0, fillSlot.buffer);
-      render.draw(fv);
+      render.draw(fillDrawCount);
       draws++;
     }
     if (strokeDrawCount > 0) {

@@ -84,3 +84,43 @@ export function cullSegmentsInto(
   }
   return { out: target, count };
 }
+/**
+ * Pack only TRIANGLES whose bbox intersects `rect`, preserving whole triangles.
+ *
+ * Fill geometry is drawn with draw(vertexCount), so dropping one vertex of a triangle
+ * would corrupt it. This helper keeps or discards all three vertices together and packs
+ * the survivors contiguously. Layout: 3 floats per vertex (x, y, packed colour), so one
+ * triangle is 9 floats.
+ */
+export function cullTrianglesInto(
+  src: Float32Array,
+  triangleCount: number,
+  rect: CullRect,
+  out: Float32Array<ArrayBuffer>
+): { out: Float32Array<ArrayBuffer>; count: number } {
+  const floatsPerTriangle = 9;
+  const needed = triangleCount * floatsPerTriangle;
+  let target = out;
+  if (target.length < needed) {
+    let cap = Math.max(64, target.length || 64);
+    while (cap < needed) cap *= 2;
+    target = new Float32Array(cap);
+  }
+  const { minX, minY, maxX, maxY } = rect;
+  let count = 0;
+  for (let t = 0; t < triangleCount; t++) {
+    const srcBase = t * floatsPerTriangle;
+    const x0 = src[srcBase], y0 = src[srcBase + 1];
+    const x1 = src[srcBase + 3], y1 = src[srcBase + 4];
+    const x2 = src[srcBase + 6], y2 = src[srcBase + 7];
+    const loX = Math.min(x0, x1, x2);
+    const hiX = Math.max(x0, x1, x2);
+    const loY = Math.min(y0, y1, y2);
+    const hiY = Math.max(y0, y1, y2);
+    if (hiX < minX || loX > maxX || hiY < minY || loY > maxY) continue;
+    const dst = count * floatsPerTriangle;
+    for (let k = 0; k < floatsPerTriangle; k++) target[dst + k] = src[srcBase + k];
+    count++;
+  }
+  return { out: target, count };
+}

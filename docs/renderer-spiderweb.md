@@ -5,6 +5,26 @@ renderer and deliberately does not try to be: no layout, no plugin system, no sp
 or text atlas, no per-element scene graph. It knows the four primitive kinds this
 engine emits and draws each as one batch.
 
+### Coverage now: both backends, outlines AND fills
+
+The first pass culled only the WebGPU outline batch. This round extends the same idea to:
+
+- **region fills (WebGPU + WebGL2)**: triangles are culled as whole units — dropping one
+  vertex of a triangle would corrupt it. At 20k/100 regions, visible triangles are
+  3,779/15,315 (24.7%) at zoom 1, 492 (3.2%) at zoom 2, 171 (1.1%) at zoom 4.
+- **outlines (WebGL2)**: the fallback path repacks its 5-float segment source into the
+  8-float GL instance layout, skipping segments whose bbox misses the viewport.
+- **camera-only frames**: both backends key the cull on the clip transform, so a pan
+  re-packs even though scene content is unchanged (`upload === false`).
+
+`cullTrianglesInto()` in `frustum.ts` keeps whole triangles contiguous; its unit test
+asserts a crossing triangle retains all three vertices. Visual checks at 1k/10 clusters
+on both WebGPU and `?webgl2` confirm no missing fill or outline segments.
+
+Not culled: nodes (already done in the WebGPU prep compute pass), and edges (clipped by
+the vertex shader). Hard boundaries are drawn only on request and left unculled to keep
+that path simple.
+
 ## 2D viewport frustum culling (performance only)
 
 3D engines cull whole subtrees outside the view frustum; the 2D analogue rejects
