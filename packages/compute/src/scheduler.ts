@@ -76,14 +76,24 @@ export interface PolicyRule {
 export const DEFAULT_POLICY: readonly PolicyRule[] = [
   {
     kernel: "force-simulation",
-    // MEASURED: scalar WASM is 1.70x faster than TypeScript at 2,000 nodes, so the
-    // crossover is well below that. WebGPU is implemented and correct for this kernel
-    // (max abs diff 3e-5 at 1,200 nodes) but MEASURED SLOWER end-to-end than the CPU
-    // there (75.8 ms vs 5.3 ms) because the host must rebuild CSR lists and pay a
-    // round trip every step. It is therefore ranked AFTER ts-worker: correct, but only
-    // worth dispatching to on hardware/memory pressure, never for raw speed at these
-    // sizes. See docs/compute.md §6 and §9.
-    simpleBackendMaxSize: 1_500,
+    // MEASURED (engine, not the reference kernel) after the Rust kernel gained a spatial
+    // grid: WASM beats the inline spatially-indexed step at EVERY size tested, with no
+    // crossover to find --
+    //     200 nodes: 1.60 -> 0.60 ms  (2.69x)
+    //     500:       3.40 -> 1.22 ms  (2.78x)
+    //   1,000:       4.91 -> 2.01 ms  (2.44x)
+    //   1,500:       6.71 -> 2.88 ms  (2.33x)
+    //   2,000:       9.38 -> 3.82 ms  (2.46x)
+    //   3,000:      13.53 -> 4.29 ms  (3.15x)
+    // The previous value (1_500, "prefer TypeScript below this") came from the era when
+    // the kernel was all-pairs and is now wrong in the opposite direction: it kept the
+    // faster backend idle for exactly the sizes where the per-call overhead is smallest.
+    //
+    // WebGPU is implemented and correct for this kernel (max abs diff 3e-5 at 1,200 nodes)
+    // but measured SLOWER end-to-end than CPU there (75.8 ms vs 5.3 ms) because the host
+    // must rebuild CSR lists and pay a round trip every step, so it stays ranked after the
+    // CPU backends.
+    simpleBackendMaxSize: 0,
     preferred: ["wasm-simd", "wasm", "ts-worker", "webgpu", "typescript"],
     forbidden: [],
   },

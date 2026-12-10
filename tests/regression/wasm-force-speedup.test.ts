@@ -80,7 +80,12 @@ describe("wasm force vs inline force (like for like)", () => {
       console.log("WASMFORCE n=" + nodes + " inlineRepulsion=" + mi.toFixed(1) + "ms wasmKernel=" + mw.toFixed(1) + "ms ratio=" + (mi / mw).toFixed(2) + "x");
       // The grid kernel must beat the inline repulsion. It does NOT speed up collision
       // projection, which is why the whole force step is roughly at parity.
-      expect(mw).toBeLessThan(mi);
+      //
+      // Assert a MARGIN rather than strict "<": under parallel test load this machine
+      // swings enough that a bare inequality flakes even when the kernel is genuinely
+      // 1.3-2x faster. The measured ratios are 1.3x (5k) and 1.9x (20k), so requiring
+      // 20% headroom still fails loudly if the grid is reverted to all-pairs.
+      expect(mw).toBeLessThan(mi * 0.8);
     }
   }, 600_000);
 });

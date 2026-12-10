@@ -342,6 +342,50 @@ script therefore asserts on geometry correctness and the engine metric, not on F
 and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
 immediately after the toggle.
 
+## 5.95 Scheduler policy was routing work to the WRONG backend
+
+The compute scheduler preferred TypeScript below 1,500 nodes for force simulation:
+
+    simpleBackendMaxSize: 1_500   // "prefer TypeScript under this size"
+
+That value came from a measurement of the **reference kernel** made before the Rust port
+gained its spatial grid. Re-measured on the real engine, there is **no crossover at all**:
+
+| nodes | inline | WASM | ratio |
+|---:|---:|---:|---:|
+| 200 | 1.60 ms | **0.60 ms** | 2.69x |
+| 500 | 3.40 ms | **1.22 ms** | 2.78x |
+| 1,000 | 4.91 ms | **2.01 ms** | 2.44x |
+| 1,500 | 6.71 ms | **2.88 ms** | 2.33x |
+| 2,000 | 9.38 ms | **3.82 ms** | 2.46x |
+| 3,000 | 13.53 ms | **4.29 ms** | 3.15x |
+
+So the policy was keeping the faster backend idle for exactly the sizes where its
+per-call overhead is smallest. The threshold is now 0 for this kernel.
+
+Two measurement-integrity notes from this round:
+
+1. **The playground's "Region pipeline" metric reported the WORKER's cost while the
+   worker was on**, indistinguishable from the main thread's cost. It now reads
+   "Region pipeline (worker)" with a separate "Geometry wait" line, because otherwise the
+   off-thread path looks like it saves nothing.
+2. **`wasm-force-speedup.test.ts` flaked under parallel test load** even when the kernel
+   was genuinely 1.7x faster, because it asserted a bare `wasm < inline`. It now requires
+   20% headroom, which still fails loudly if the grid is ever reverted to all-pairs.
+
+### Startup self-report (anti silent-regression)
+
+`boot()` now logs which optimisations are actually live and shows a badge:
+
+    PartitionGraph activation:
+      geometry pipeline : worker (off-thread)
+      compute backend   : wasm
+      collision solver  : touched-frontier
+      contour resolution: adaptive
+
+This exists because a whole round was lost to three merges that were silently inactive
+and invisible in the UI. The badge is the cheapest possible guard against a repeat.
+
 ## 5.96 Making the optimisations actually reach the user
 
 Everything above had been merged but **not active by default**, and two of the pieces

@@ -338,6 +338,11 @@ export class ComputePanel {
     return { backend: ready ? b : null, label: ready ? this.kind : this.kind + " (unavailable)" };
   }
 
+  /** One-line description of which backend the live frame loop is currently using. */
+  describeActive(): string {
+    return this.kind;
+  }
+
   async runCheck(): Promise<void> {
     if (this.running) return;
     const snap = this.getSnapshot();

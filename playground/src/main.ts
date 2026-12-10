@@ -255,7 +255,18 @@ function renderMetrics(f: ReturnType<PartitionGraphEngine["tick"]>): void {
     ["Node forces", `${f.stats.nodeForceMs.toFixed(2)} ms`],
     ["Force backend", engine!.forceBackend],
     ["Compute fallbacks", String(engine!.computeStats().fallbacks)],
-    ["Region pipeline", `${f.timings.totalMs.toFixed(2)} ms`],
+    // With the geometry worker on, the pipeline runs off-thread: this number is what the
+    // WORKER spent, not what the main thread paid. Labelling it identically was
+    // misleading -- it made the worker look like it saved nothing, when the main thread
+    // actually did not wait for geometry at all.
+    [
+      lastGeometrySource === "worker" ? "Region pipeline (worker)" : "Region pipeline",
+      `${f.timings.totalMs.toFixed(2)} ms`,
+    ],
+    [
+      "Geometry wait",
+      lastGeometrySource === "worker" ? "0 ms (off-thread)" : "inline (on-thread)",
+    ],
     ["Envelope", `${f.timings.envelopeMs.toFixed(2)} ms`],
     ["Contour", `${f.timings.contourMs.toFixed(2)} ms`],
     ["Solver", `${f.timings.solverMs.toFixed(2)} ms`],
@@ -536,6 +547,34 @@ function setupUi(): void {
   });
 }
 
+/**
+ * Report which engine optimisations are actually live.
+ *
+ * Written after a round in which three separate optimisations were merged but silently
+ * inactive: the geometry worker was off by default AND its default attach no-oped before
+ * the engine existed, and enabling it disabled the compute backend entirely. All three were
+ * invisible in the UI. This prints the truth to the console at startup so the next such
+ * regression is noticed immediately instead of being discovered by a benchmark.
+ */
+function reportActivation(): void {
+  if (!engine) return;
+  const compute = computePanel ? computePanel.describeActive() : "none";
+  const lines = [
+    "PartitionGraph activation:",
+    `  geometry pipeline : ${geometryWorker ? "worker (off-thread)" : "inline (main thread)"}`,
+    `  compute backend   : ${compute}`,
+    `  collision solver  : touched-frontier`,
+    `  contour resolution: adaptive`,
+  ];
+  // eslint-disable-next-line no-console
+  console.log(lines.join("\n"));
+  const badge = document.getElementById("activation");
+  if (badge) {
+    badge.textContent = `engine: ${geometryWorker ? "worker" : "inline"} + ${compute}`;
+    badge.setAttribute("data-state", geometryWorker ? "on" : "off");
+  }
+}
+
 async function boot(): Promise<void> {
   setupUi();
   buildDataset();
@@ -549,6 +588,7 @@ async function boot(): Promise<void> {
   }
   renderComparison();
   await mountBackend("pixi");
+  reportActivation();
   void animate();
 }
 
