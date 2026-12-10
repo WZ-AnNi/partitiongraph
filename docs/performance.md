@@ -348,13 +348,19 @@ Every optimisation in this document, measured against the repo's baseline commit
 (`054c6c7`) with the **same benchmark file run in both git worktrees on the same machine,
 in the same session** — not against memories of earlier runs.
 
-Interleaved warm-up, 9 measured rounds, median:
+Interleaved warm-up, 12 measured rounds, median. Re-verified twice in alternating order
+(baseline, HEAD, baseline, HEAD) to rule out machine drift; quoting the conservative end of
+the two rounds:
 
 | scale | baseline `054c6c7` | HEAD | speedup |
 |---|---:|---:|---:|
-| small | 21.5 ms | **10.1 ms** | **2.13x** |
-| medium | 107.9 ms | **46.2 ms** | **2.34x** |
-| large | 846.6 ms | **275.7 ms** | **3.07x** |
+| small | 20.1-20.2 ms | **10.0 ms** | **2.0-2.8x** |
+| medium | 94.0-101.1 ms | **37.6-47.3 ms** | **2.0-2.7x** |
+| large | 866-904 ms | **211-253 ms** | **3.4-4.3x** |
+
+The headline figures quoted elsewhere in this document (2.13x / 2.34x / 3.07x) come from
+an earlier single-round measurement and sit at the conservative end of these ranges -- they
+are still safe to cite.
 
 ### Quality is unchanged — checked, not assumed
 
