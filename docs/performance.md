@@ -342,6 +342,61 @@ script therefore asserts on geometry correctness and the engine metric, not on F
 and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
 immediately after the toggle.
 
+## 5.99 Force computation: what parallelising it would and would not buy
+
+Repulsion is the largest remaining cost (58% of a large-scale frame). Three experiments
+decided whether splitting it across workers is worth building. **Answer: no, not in the
+current shape**, and the reasons are worth recording so nobody repeats them.
+
+### 1. Does partitioning change the numbers? No — it is bit-exact
+
+Each node's accumulated force depends only on its OWN neighbour list, in its own
+traversal order. Assigning whole nodes to blocks therefore leaves every per-node sum
+unchanged; only the executing thread differs. Measured against the sequential pass:
+**max |Δ force| = 0.000e+0, 5000/5000 nodes bit-identical.** So numerics were never the
+objection.
+
+### 2. Is the work balanced? Yes — 1.01x across 4 blocks
+
+Contiguous index blocks receive equal pair counts (587k / 588k / 591k / 586k). Load
+balance is not the problem either.
+
+### 3. Where it actually fails: the data each worker needs
+
+| design | per-worker payload | wall time (20k nodes) | vs serial |
+|---|---:|---:|---:|
+| send neighbour lists | **9.2 MB** | 221 ms | **0.21x** |
+| send positions only, rebuild index locally (5.6-21 ms) | 0.5 MB | 97 ms | 1.23x |
+
+The first design loses 4.8x: arithmetic is 46 ms, moving 9.2 MB of neighbour lists to
+four workers is far more expensive. Letting each worker rebuild its own index fixes the
+transport but duplicates the build (21 ms per worker).
+
+### The ceiling, decomposed
+
+| component | cost at 20k nodes |
+|---|---:|
+| **neighbour query** | **106 ms (79%)** |
+| arithmetic over the resulting pairs | 28 ms (21%) |
+
+This is the decisive number: the expensive part is **finding** neighbours, not
+computing forces. Parallelising divides the 28 ms, and the 106 ms only shrinks if the
+query is shared — which it cannot be without shipping the 9.2 MB it produces.
+
+### And the obvious shortcut is unavailable
+
+Caching neighbour lists across frames looked promising (Jaccard 0.85 after one frame),
+but the decay is too fast: **0.85 → 0.75 → 0.67 → 0.59 → … → 0.44 by frame 8**, and the
+worst node misses 37-73 of its neighbours even on the first stale frame. Missing
+neighbours means missing forces, so this is not a quality/speed trade — it is a wrong
+simulation.
+
+### Conclusion
+
+Force computation stays single-threaded. The remaining lever would be making the
+*query* itself cheaper (fewer cells scanned per node), not parallelising the loop built
+on top of it.
+
 ## 6.000 Overlapped geometry pipeline (shipped)
 
 `engine.tickAsyncOverlapped()` runs the region pipeline in a worker while the main
