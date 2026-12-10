@@ -245,6 +245,30 @@ separate run from the author's):
 | marching-squares | 4,096 cells | 0.035 | 0.019 | **1.82x** |
 | constraint-projection | 8 regions | 0.017 | 0.003 | **5.63x** |
 
+**Important caveat on `force-simulation` (measured 2026-12-10):** the 1.51x above is an
+*isolated kernel* comparison against `TypeScriptBackend.forceSimulation`, which is a
+deliberately naive reference: it also evaluates all n(n-1)/2 pairs. The **engine's real
+inline step is a different algorithm** — it uses the spatial neighbour index and only
+visits pairs within `edgeLength * 2.2`. Measured end-to-end on the actual engine, the
+WASM backend is **slower at every size tested**:
+
+| nodes | inline (indexed) | WASM (all-pairs) | ratio |
+|---:|---:|---:|---:|
+| 500 | 3.6 ms | 4.0 ms | 0.91x |
+| 1,000 | 7.9 ms | 11.7 ms | 0.68x |
+| 2,000 | 11.6 ms | 22.3 ms | 0.52x |
+| 5,000 | 38.5 ms | 80.9 ms | 0.48x |
+| 20,000 | 260.1 ms | 1124.0 ms | 0.23x |
+
+The gap widens with n because it is O(n²) vs O(n·neighbours). Upload and readback were
+measured separately and are negligible (0.2 ms at 20k nodes), so this is kernel work,
+not marshalling.
+
+**This is why the engine does not route force-simulation to WASM by default.** Porting
+the kernel to use a spatial index inside Rust would be required to change that; until
+then the compute backend is the wrong tool for this particular kernel on this engine,
+however well it does on the isolated reference.
+
 **WASM wins on five of the original six kernels and loses on the bubble field** (and on
 all five added kernels — polygon intersection/offset, spatial hash, spline, vector ops —
 it wins by 3-10x). That is the
