@@ -192,7 +192,12 @@ try {
       for (let i = 0; i < dts.length; i++) if ((dts[i].textContent ?? "") === "Geometry") return dds[i]?.textContent ?? "";
       return "";
     });
+  // The geometry worker is ON by default now. Assert that it really attached, then flip
+  // it off and back on to prove the toggle still works in both directions.
   const geometryBefore = await readGeometrySource();
+  await page.uncheck("#geometry-worker");
+  await page.waitForTimeout(1200);
+  const geometryOff = await readGeometrySource();
   await page.check("#geometry-worker");
   // Give the worker time to take over (the first frame is always inline) AND the FPS
   // meter time to settle: sampling immediately after a toggle caught a stale average and
@@ -200,7 +205,9 @@ try {
   await page.waitForTimeout(5000);
   const geometryAfter = await readGeometrySource();
   spider.geometryWorker = {
+    // Default-on: "before" must already be the worker; toggling off must return to inline.
     before: geometryBefore,
+    afterOff: geometryOff,
     after: geometryAfter,
     banner: await page.evaluate(() => {
       const b = document.querySelector("#error-banner");
@@ -217,6 +224,9 @@ try {
   await page.screenshot({ path: resolve(shots, "pg-spiderweb-worker.png") });
   await page.uncheck("#geometry-worker");
   await page.waitForTimeout(500);
+  // Restore the default for the remaining checks.
+  await page.check("#geometry-worker");
+  await page.waitForTimeout(800);
 
   // Presentation switch: hiding cross-cluster bridges must cut the drawn edge
   // count while layout, region count and validation stay exactly as they were.
@@ -282,7 +292,8 @@ try {
   const gpuTimed = /^\d+(\.\d+)? ms$/.test((spider.gpuFrame ?? "").trim());
 
   const workerOk =
-    geometryBefore === "inline" &&
+    geometryBefore === "worker" &&
+    spider.geometryWorker.afterOff === "inline" &&
     spider.geometryWorker.after === "worker" &&
     spider.geometryWorker.banner === null &&
     /valid/i.test(spider.geometryWorker.validation) &&

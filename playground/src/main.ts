@@ -37,8 +37,14 @@ let adapter: RendererAdapter | null = null;
 let currentBackend: BackendName = "pixi";
 /** Geometry worker, attached lazily the first time the toggle is enabled. */
 let geometryWorker: ReturnType<typeof createGeometryWorkerClient> | null = null;
-/** Whether the overlapped geometry pipeline is currently active. */
-let geometryWorkerEnabled = false;
+/**
+ * Whether the overlapped geometry pipeline is currently active.
+ *
+ * Defaults ON: the pipeline is 45-49% of a frame and the overlap is measured at 1.2-1.4x
+ * end-to-end. It degrades safely -- if the worker cannot be created, the toggle is cleared
+ * and the engine falls back to the synchronous path.
+ */
+let geometryWorkerEnabled = true;
 /** Whether the last frame's geometry came from the worker (diagnostics). */
 let lastGeometrySource: "inline" | "worker" = "inline";
 let datasetMeta: { checksum: number; nodes: number; edges: number; clusters: number } | null = null;
@@ -533,6 +539,14 @@ function setupUi(): void {
 async function boot(): Promise<void> {
   setupUi();
   buildDataset();
+  // The engine only exists after buildDataset(), so the default worker attachment has to
+  // happen here rather than in setupUi(). Calling it earlier silently no-oped on the
+  // "if (!engine) return" guard, which is why the checkbox read true while the frame loop
+  // still ran the inline path.
+  if (geometryWorkerEnabled) {
+    els.geometryWorker.checked = true;
+    await toggleGeometryWorker(true);
+  }
   renderComparison();
   await mountBackend("pixi");
   void animate();

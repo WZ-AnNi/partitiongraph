@@ -371,7 +371,50 @@ export class PartitionGraphEngine {
     // was checked"). That is wrong for this path: geometry IS available here -- it simply
     // came from the worker one frame ago. Re-attach the published pipeline so the frame
     // carries the worker's real validation verdict.
-    const base = this.tick({ ...options, regions: false });
+    //
+    // The force step must still honour the attached compute backend: calling plain
+    // `tick` here silently routed forces through the inline path, so selecting WASM in the
+    // playground had no effect once the geometry worker was enabled. Run the async force
+    // step first (it does forces + collisions), then let `tick` skip forces.
+    const backend = this.computeBackend;
+    const useBackend =
+      backend !== null &&
+      (options.layout ?? true) &&
+      backend.capabilities.kernels.includes("force-simulation");
+    let base: EngineFrame;
+    if (useBackend) {
+      const tForce = now();
+      const input = this.buildForceInput();
+      let result: ForceSimulationOutput | null = null;
+      if (input) {
+        try {
+          const res = await backend.forceSimulation(input);
+          if (res.ok) result = res.value;
+        } catch {
+          result = null;
+        }
+      }
+      if (result) {
+        this.applyForceResult(result);
+        if (this.forceParams.collisions) {
+          this.collisionsResolvedLastStep = applyCollisionsSpatial(
+            this.graph,
+            this.forceParams.collisionPadding,
+            this.forceParams.collisionMaxPasses ?? 10
+          );
+        }
+        this.lastForceBackend = backend.capabilities.kind;
+        const forceMs = now() - tForce;
+        base = this.tick({ ...options, regions: false, skipNodeForces: true, forceMsOverride: forceMs });
+      } else {
+        this.computeFallbacks++;
+        this.lastForceBackend = "typescript (fallback)";
+        base = this.tick({ ...options, regions: false });
+      }
+    } else {
+      this.lastForceBackend = "typescript";
+      base = this.tick({ ...options, regions: false });
+    }
     const published = this.lastPipeline;
     // EngineFrame is immutable, so publish a frame that carries the worker's geometry and
     // its real validation verdict (the synchronous part had regions disabled and would

@@ -342,6 +342,43 @@ script therefore asserts on geometry correctness and the engine metric, not on F
 and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
 immediately after the toggle.
 
+## 5.96 Making the optimisations actually reach the user
+
+Everything above had been merged but **not active by default**, and two of the pieces
+silently cancelled each other. This round was about closing that gap.
+
+### The engine benchmark, cumulative (median of 3 runs, warmup included)
+
+| scale | total frame | forces | cluster | pipeline |
+|---|---:|---:|---:|---:|
+| small | 11 ms | 3 ms (30%) | 1 ms | 7 ms (63%) |
+| medium | 51 ms | 24 ms (48%) | 3 ms | 23 ms (46%) |
+| large | 279 ms | 125 ms (45%) | 18 ms | 136 ms (49%) |
+
+### Three defects that meant the work was not being used
+
+1. **The geometry worker was off by default**, and its toggle handler ran in `setupUi()`
+   *before* `buildDataset()` created the engine. The handler starts with
+   `if (!engine) return`, so default-on silently no-oped: the checkbox read `true` while
+   every frame still ran the inline path. Moved the attach into `boot()` after the engine
+   exists.
+2. **Enabling the geometry worker disabled the compute backend.** `tickAsyncOverlapped`
+   ran its force step through plain `tick()`, bypassing the attached `ComputeBackend`
+   entirely -- selecting WASM in the UI did nothing. Its own comment claimed the force
+   backend still ran; it did not. It now runs the backend force step first (with the
+   collision cap fix) and passes `skipNodeForces` to `tick`.
+3. **The compute panel's status text described the old kernel**, telling users the force
+   kernel was O(n²) and that offload is "usually slower at 1k-5k nodes". That was true
+   before the grid rewrite and is now wrong; it has been rewritten with the measured
+   numbers.
+
+### Verified end to end
+
+`scripts/verify-playground.mjs` now asserts the worker is **on by default**, that toggling
+it off returns to inline and back, and that both accelerated backends report themselves:
+`liveBackends = { typescript: typescript, wasm: wasm, webgpu: webgpu }`, geometry from
+`worker` with `Geometry valid`, core tick 30.2 ms.
+
 ## 5.97 Collision solver: touched-frontier scheduling (2x faster, and MORE converged)
 
 Pass 0 scans every node. Later passes now scan only a **frontier**: the nodes moved by
