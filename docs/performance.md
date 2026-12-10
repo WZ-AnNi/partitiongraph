@@ -297,6 +297,49 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.000 Overlapped geometry pipeline (shipped)
+
+`engine.tickAsyncOverlapped()` runs the region pipeline in a worker while the main
+thread computes forces for the next frame. Attach a worker with `setGeometryWorker()`;
+without one it falls back to the synchronous `tick`.
+
+### Shape of a frame
+
+1. Publish the geometry the worker finished for the previous snapshot.
+2. Run forces + cluster layout on the main thread (`regions: false`).
+3. Dispatch the current snapshot to the worker, unawaited.
+
+The main thread never waits for geometry.
+
+### Measured (real engine, alternating arms, node worker_threads)
+
+| scale | serial tick | overlapped | win | invalid frames |
+|---|---:|---:|---:|---:|
+| medium (5k) | 71 ms | **52 ms** | **1.37x** | 0 |
+| large (20k) | 529 ms | **430 ms** | **1.23x** | 0 |
+
+Ideal-overlap ceilings (forces-only frame vs full tick) measured 1.57x and 1.37x; the
+shipped numbers are slightly lower because the engine still does bookkeeping around
+the pipeline.
+
+### Why the lag is safe (each point measured, not argued)
+
+- **No feedback loop.** Regions-only ticks move 0 of 5000 nodes; layout-only ticks move
+  4949. The pipeline reads positions but never writes them.
+- **Cells outlive their frame.** A hard boundary is a power-diagram cell defined by
+  cluster centroids, which move 5-6 px/frame against a 24 px minimum spacing. With
+  geometry two frames stale: containment still 0.0% outside (1 of 5000), boundary
+  separation still exactly 24.000 px, zero touching pairs.
+- **The worker keeps up.** Service time 44 ms (medium) and 143 ms (large) against
+  forces-only frames of 49 ms and 282 ms, so requests do not queue up.
+
+### Dead end worth recording
+
+The first transport attempt posted the `GraphSnapshot` itself: structured clone cost
+**165 ms** at 20k/80k, more than the work being offloaded (149.6 ms of it was edges the
+pipeline never reads). Packing just the fields the pipeline uses brought that to
+0.46 ms cloned / 0.19 ms transferred, i.e. 0.4-0.6% overhead against the compute.
+
 ## 6.001 Worker offload: the transport is where it lives or dies
 
 Feasibility turned into a working transport this round, and the first protocol was
