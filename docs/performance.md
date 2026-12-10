@@ -297,6 +297,56 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.001 Worker offload: the transport is where it lives or dies
+
+Feasibility turned into a working transport this round, and the first protocol was
+wrong in an instructive way.
+
+### The mistake: sending the GraphSnapshot
+
+The obvious design posts the snapshot to the worker. Measured cost of structured-cloning
+it at 20k nodes / 80k edges: **165 ms** — *more* than the ~118 ms of pipeline CPU it was
+supposed to remove. Offloading would have been a net loss.
+
+Breaking the clone down by field explains it:
+
+| field | clone cost | does the pipeline read it? |
+|---|---:|---|
+| nodes (20k) | 37.9 ms | yes |
+| **edges (80k)** | **149.6 ms** | **no** |
+| clusters (100) | 1.5 ms | yes |
+| bounds | 0.12 ms | yes |
+
+90% of the clone was edges — data the region pipeline never touches.
+
+### The fix: pack only what it reads
+
+`packPipelineInput()` flattens node positions/radii/cluster ids into typed arrays and
+carries the (small) cluster list separately:
+
+| payload | 20k nodes |
+|---|---:|
+| full snapshot object graph | 165.1 ms |
+| packed typed arrays (clone) | **0.46 ms** |
+| packed typed arrays (transfer) | **0.19 ms** |
+
+~350x cheaper, and that is what makes the whole idea viable. Measured end-to-end
+through the new protocol: **post cost 0.5-0.8 ms against 128-133 ms of pipeline work, a
+0.4-0.6% overhead.**
+
+### Correctness
+
+`tests/regression/worker-transport.test.ts` runs the real pipeline in a real
+`worker_threads` worker (loading the built `engine/dist`) and compares every region's
+hard boundary against the in-process result: **30/30 regions identical to 1e-6**.
+
+### Status, stated plainly
+
+Built: the packing/unpacking protocol, the worker client with stale-reply dropping and
+single-in-flight backpressure, and the transport test. **Not built:** wiring it into
+`Engine.tick` (which must become async at the engine boundary) and the browser Worker
+entry point. The measurements say it is worth doing; the integration is the next step.
+
 ## 6.002 Offloading the region pipeline to a Worker: feasibility measured
 
 Decided by measurement, not intuition. Four numbers decide it (all at 20k nodes, pinned
