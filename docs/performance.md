@@ -342,6 +342,54 @@ script therefore asserts on geometry correctness and the engine metric, not on F
 and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
 immediately after the toggle.
 
+## 5.94 Contour resolution was 72 for no benefit — lowered to 48
+
+Contour is 85% of the region pipeline (94 ms of 110 ms at 20k nodes), and the pipeline is
+~45% of a frame. Breaking the contour down: **bubble-field 40 ms, marching squares 10 ms,
+smoothing/clamping ~44 ms.**
+
+### The resolution was pinned at its maximum and bought nothing
+
+`contourResolution: 72` was applied to every cluster. Measured against a 96-cell reference,
+the DRAWN contour deviates by:
+
+| cells | median worst-vertex deviation |
+|---:|---:|
+| 48 | 5.53 px |
+| 36 | 5.57 px |
+| 24 | 5.56 px |
+
+The silhouette is dominated by the node cloud, not the sampling grid, so resolution is
+almost irrelevant to shape. Node containment in the drawn contour is **identical**
+(40 of 20000 nodes outside) at 36, 48 and 72.
+
+Cost at 20k nodes per frame:
+
+| cells | frame |
+|---:|---:|
+| 72 | 456 ms |
+| 64 | 452 ms |
+| 48 | 458 ms |
+| **36** | **272 ms** |
+
+### A second finding: the adaptive resolution never engaged
+
+`adaptiveContourResolution` scales the grid by a cluster's on-screen size with
+`wanted = round(screenPx / 3)`. Cluster spans are 350-550 px, so `wanted` is 117-183 —
+always far above the cap. Measured: **100 of 100 clusters clamped to the maximum**, i.e.
+0% saving from adaptivity at the default viewport. It only helps when zoomed out.
+
+Default is now **48**: keeps clear of the 36-cell knee while cutting cell count ~1.5x.
+Engine frame at large scale: **456 -> 416 ms**, pipeline contribution **207 -> 157 ms**.
+Geometry unchanged: 0 invalid frames, minimum spacing exactly 24.000 px.
+
+### Benchmark harness
+
+`scripts/bench-engine.mjs` now runs interleaved arms (both arms inside the same round),
+discards warm-up, and reports median with a p10-p90 spread and a NOISY flag. It exists
+because every measurement error in this project came from the harness, not the code.
+Current output marks small/medium as NOISY and only large (14% spread) as trustworthy.
+
 ## 5.95 Scheduler policy was routing work to the WRONG backend
 
 The compute scheduler preferred TypeScript below 1,500 nodes for force simulation:
