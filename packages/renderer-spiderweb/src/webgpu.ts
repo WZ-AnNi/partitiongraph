@@ -271,6 +271,8 @@ interface Slot {
 }
 
 const U_UNIFORM = 0x40 | 0x08;
+import { cullSegmentsInto, viewportRect } from "./frustum.js";
+
 const U_INSTANCE = 0x80 | 0x20 | 0x08;
 const U_RAW = 0x80 | 0x08;
 
@@ -304,6 +306,17 @@ export class WebGpuBackend {
   private uploadedEdgeSlotGen = -1;
   /** Outline geometry revision resident in the GPU buffer. */
   private uploadedStrokeRevision = -1;
+  /**
+   * 2D viewport culling for the outline batch: scratch buffer + cache key.
+   *
+   * Unlike node positions, region strokes are NOT culled by the GPU prep pass: at zoom
+   * >= 1 only ~1% of segments are on screen, yet all of them were drawn. Re-packing just
+   * the visible instances avoids that work. The key includes the clip transform because
+   * panning changes visibility without touching strokeRevision.
+   */
+  private culledStroke: Float32Array<ArrayBuffer> = new Float32Array(0);
+  private culledStrokeCount = 0;
+  private strokeCullKey = "";
   /** Fill geometry revision resident in the GPU buffer. */
   private uploadedFillRevision = -1;
 
@@ -620,19 +633,28 @@ export class WebGpuBackend {
     // path in the segment shader divides by zoom), so a pan or zoom reuses the buffer.
     // Keying the upload off `strokeRevision` (bumped only when outline geometry is
     // rebuilt) removes ~2 MB/frame during camera motion.
+    // ---- 2D viewport culling of the outline batch --------------------------
+    //
+    // Pack only segments whose bounding box intersects the viewport. At zoom >= 1 on a
+    // 20k-node graph, ~99% of outline segments are off screen but used to be drawn anyway.
+    // The clip transform is part of the key so a pan re-packs without waiting for a
+    // geometry revision bump.
     const strokeSlot = this.slot("strokes", Math.max(16, scene.strokeCount * 32), U_INSTANCE);
-    if (scene.strokeCount > 0 && scene.strokeRevision !== this.uploadedStrokeRevision) {
-      // Upload the FULL 8 floats per instance.
-      //
-      // The vertex layout is `arrayStride: 32` (8 floats). Uploading only 6 floats per
-      // instance left a quarter of the buffer holding whatever the previous frame had
-      // written, so the tail of every region's outline was drawn from stale coordinates --
-      // the floating/detached contour arcs reported as "ghosting". Reads at offsets 0-23 of
-      // each instance were correct, which is why it looked like a few stray shapes rather
-      // than a uniformly broken outline.
-      this.device.queue.writeBuffer(strokeSlot.buffer, 0, scene.strokeInstance.subarray(0, scene.strokeCount * 8) as Float32Array<ArrayBuffer>);
+    const cullKey = scene.strokeRevision + ":" + uniforms.clip.join(",");
+    if (scene.strokeCount > 0 && cullKey !== this.strokeCullKey) {
+      const rect = viewportRect(uniforms.clip, uniforms.size[0], uniforms.size[1], 2);
+      const res = cullSegmentsInto(scene.strokeInstance, scene.strokeCount, rect, this.culledStroke);
+      this.culledStroke = res.out;
+      this.culledStrokeCount = res.count;
+      this.strokeCullKey = cullKey;
+      // Upload the FULL 8 floats per visible instance. Uploading only 6 used to leave a
+      // quarter of the buffer stale, which drew as detached ghost outlines.
+      const view = new Float32Array(this.culledStroke.buffer as ArrayBuffer, 0, res.count * 8);
+      this.device.queue.writeBuffer(strokeSlot.buffer, 0, view);
       this.uploadedStrokeRevision = scene.strokeRevision;
     }
+    // Effective instance count used by the draw call below.
+    const strokeDrawCount = scene.strokeCount > 0 ? this.culledStrokeCount : 0;
     // Hard boundaries are small and only drawn on request; keep the generic path.
     const seg = this.stage("seg", Math.max(16, scene.hardCount * 8));
     const segU = new Uint32Array(seg.buffer);
@@ -734,11 +756,11 @@ export class WebGpuBackend {
       render.draw(fv);
       draws++;
     }
-    if (scene.strokeCount > 0) {
+    if (strokeDrawCount > 0) {
       render.setPipeline(this.segPipeline);
       render.setBindGroup(0, this.segBind);
       render.setVertexBuffer(0, strokeSlot.buffer);
-      render.draw(6, scene.strokeCount);
+      render.draw(6, strokeDrawCount);
       draws++;
     }
     if (m > 0 && edgeSlot && this.edgeBind) {

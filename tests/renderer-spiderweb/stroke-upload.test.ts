@@ -45,10 +45,14 @@ describe("stroke buffer contract", () => {
     expect(scene).toMatch(/strokeCount \* 8/);
     expect(scene).toMatch(/base \+ 7\]/);
 
-    // (3) upload must cover the whole instance, not a truncated prefix
-    const upload = /strokeInstance\.subarray\(0, scene\.strokeCount \* (\d+)\)/.exec(webgpu);
-    expect(upload).not.toBeNull();
-    expect(Number(upload![1])).toBe(floatsPerInstance);
+    // (3) the cull pass must preserve whole instances (never a truncated 6-float prefix).
+    // The upload now goes through viewport culling, so assert the cull contract instead of
+    // the old literal subarray call.
+    expect(webgpu).toMatch(/cullSegmentsInto\(scene\.strokeInstance/);
+    expect(webgpu).toMatch(/res\.count \* 8/);
+    const frustum = await readSource(new URL("../../packages/renderer-spiderweb/src/frustum.ts", import.meta.url));
+    expect(frustum).toMatch(/floatsPerInstance = 8/);
+    expect(frustum).toMatch(/for \(let k = 0; k < floatsPerInstance; k\+\+\)/);
   }, 60_000);
 
   it("the scene buffer really is count * 8 floats", async () => {

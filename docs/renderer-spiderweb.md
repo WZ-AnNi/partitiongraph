@@ -5,6 +5,31 @@ renderer and deliberately does not try to be: no layout, no plugin system, no sp
 or text atlas, no per-element scene graph. It knows the four primitive kinds this
 engine emits and draws each as one batch.
 
+## 2D viewport frustum culling (performance only)
+
+3D engines cull whole subtrees outside the view frustum; the 2D analogue rejects
+primitives whose bounding box lies outside the viewport rectangle. Applied here to the
+region-outline batch, which is the one large primitive group with no GPU-side cull.
+
+| zoom | stroke segments kept | cull cost |
+|---:|---:|---:|
+| 1 | 3,780 / 15,515 (24.4%) | 0.31 ms |
+| 2 | 341 / 15,515 (2.2%) | 0.14 ms |
+| 4 | 52 / 15,515 (0.3%) | 0.14 ms |
+
+At zoom >= 1 the previous renderer drew all 15,515 segments even though 97-99.7% were off
+screen. Culling now re-packs only the visible instances into a reusable scratch buffer and
+draws that smaller count. The test is conservative (a segment is kept when its bbox merely
+touches the viewport, plus a 2px margin), so no visible segment is ever dropped;
+`tests/renderer-spiderweb/frustum.test.ts` asserts this over several zoom levels.
+
+The cache key includes the clip transform, so a pan re-packs without waiting for a
+geometry-revision bump. Full-screen frames keep almost everything and pay ~0.3 ms.
+
+Note on scope: node positions are already culled on the GPU by the prep compute pass;
+edges are drawn from the storage buffer and clipped by the vertex shader. This change
+targets only the outline batch, where the reduction is largest and the cull cost smallest.
+
 ## Stroke buffer upload: the second half of the 6-vs-8 stride bug
 
 Reported symptom: floating/detached contour arcs, an empty polygon with no nodes, and
