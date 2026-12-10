@@ -28,22 +28,26 @@ window.__bench = async (initPayload) => {
     new Int32Array(initPayload.edges)
   );
   const viewport = { x: 0, y: 0, zoom: 1, width: 1280, height: 800, dpr: 1 };
-  let frames = 0, renders = 0, lastVersion = -1;
+  let frames = 0, renders = 0, drawn = 0, lastVersion = -1;
   const t0 = performance.now();
   await new Promise((resolve) => {
     const tick = () => {
       renders++;
       const f = client.latestFrame;
-      if (f && f.version !== lastVersion) {
-        lastVersion = f.version; frames++;
-        renderer.applyFrame(adapter.adapt(f, viewport, frames === 1));
+      if (f) {
+        if (f.version !== lastVersion) { lastVersion = f.version; frames++; }
+        // Force a genuine redraw each tick: nudge the viewport so the renderer's
+        // camera fast path cannot early-return. This measures ACTUAL draw throughput.
+        viewport.x = (renders % 2) * 0.01;
+        renderer.applyFrame(adapter.adapt(f, viewport, renders === 0));
+        drawn++;
       }
       if (performance.now() - t0 > 3000) resolve(); else requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
   const secs = (performance.now() - t0) / 1000;
-  const out = { renderFps: renders / secs, simFps: frames / secs, drawnNodes: renderer.stats.drawnNodes };
+  const out = { renderFps: drawn / secs, rafFps: renders / secs, simFps: frames / secs, drawnCalls: drawn, drawnNodes: renderer.stats.drawnNodes };
   client.dispose(); renderer.destroy();
   return out;
 };

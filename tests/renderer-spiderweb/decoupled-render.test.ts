@@ -55,6 +55,6 @@ afterAll(async () => await setup?.close());
 describe.skipIf(setup === null)("decoupled render E2E at 20k", () => {
   it("measures real renderer throughput", () => {
     const r = setup!.result;
-    console.log("RENDER20K renderFps=" + r.renderFps.toFixed(1) + " simFps=" + r.simFps.toFixed(1) + " drawnNodes=" + r.drawnNodes + " errors=" + JSON.stringify(setup!.errors));
+    console.log("RENDER20K applyFrameFps=" + r.renderFps.toFixed(1) + " rafFps=" + r.rafFps.toFixed(1) + " simFps=" + r.simFps.toFixed(1) + " drawnCalls=" + r.drawnCalls + " drawnNodes=" + r.drawnNodes + " errors=" + JSON.stringify(setup!.errors));
   }, 300_000);
 });

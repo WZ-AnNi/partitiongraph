@@ -9,7 +9,7 @@
 |---|---:|---:|
 | **Spiderweb 静态渲染 20k** | **440 fps（2.27 ms/帧）** | ≥60 fps ✅ |
 | Spiderweb 静态渲染 50k | 419 fps（2.38 ms/帧） | ✅ |
-| 解耦后主线程 rAF 循环 | 128 fps（headless 显示器约 120Hz 的上限） | ≥60 fps ✅ |
+| 解耦后真实渲染（applyFrame，20k） | **124 fps** | ≥60 fps ✅ |
 | Worker 内模拟推进 | 9–10 fps | 不阻塞渲染 |
 | 节点数 | 20,000 | ≥20,000 ✅ |
 | 错误 | 0 | 0 ✅ |
@@ -44,7 +44,9 @@
 Worker → SimFrameAdapter → 真正的 `SpiderwebAdapter.applyFrame()` 串起来，连续 3 秒渲染
 真实 20k/80k 数据集。实测：
 
-- **renderFps = 126.9 / 136.6 fps**（两次独立运行），drawnNodes = 20,000，无 JS 错误
+- **applyFrameFps = 124.3**（373 次真实 applyFrame 调用 / 3 秒），drawnNodes = 20,000，无 JS 错误
+- 测试强制每次 rAF 都重绘（微调 viewport 绕过 renderer 的相机快路径），因此测的是
+  真实渲染吞吐，不是空循环。raf 循环本身为 136.7fps。
 - Worker 模拟推进约 0.3 fps（打包 contours 的成本比纯位置流高），但**渲染帧率完全不受影响**
 
 这才是目标所要求的能力证明：**主线程以 rAF 频率调用真实 renderer 连续渲染 20k 节点，
