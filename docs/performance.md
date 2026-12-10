@@ -342,6 +342,41 @@ script therefore asserts on geometry correctness and the engine metric, not on F
 and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
 immediately after the toggle.
 
+## 5.98 Collision projection: what it costs and why it cannot simply be skipped
+
+Collision projection became the largest single item in the force step (104-140 ms at
+20k nodes, ~63% of the compute path's "forces"). This round tested the obvious ideas and
+one of them was worth keeping.
+
+### Skipping the solver when nothing overlaps: not viable
+
+Measured over 12 consecutive steady-state frames: **12/12 frames had overlaps**, 500-5500
+at medium and 4000-33000 at large. The layout manufactures new overlaps every frame, so
+there is no clean-frame fast path to take.
+
+### Raising the convergence tolerance: not viable
+
+`OVERLAP_EPSILON` is an ABSOLUTE pixel overlap and must stay below the suite's 1e-6
+squared-distance tolerance. Tested 1e-6, 1e-5, 1e-4 by rebuilding the package at each
+value: **all three break** "reaches non-penetration on a feasible packing". 1e-9 is
+correct and necessary, not arbitrary.
+
+### The one real waste: a duplicate index rebuild (kept)
+
+`applyCollisionsSpatial` builds the spatial grid, then pass 0 immediately updated every
+node and re-sorted the whole grid — with no positions changed in between, reproducing the
+index exactly. That rebuild measures **3.1 ms per call at 20k nodes**, about 24% of the
+measured 31 ms of per-pass indexing across 10 passes. Pass 0 now reuses the index.
+
+### Honest note on measuring this one
+
+The A/B for this change is at the edge of what this machine can resolve. Two runs gave
+opposite winners (134.7 vs 107.7 ms, then 125.0 vs 102.1 ms after swapping order), which
+showed the difference was **JIT/process warm-up order, not the code**. Taking both
+directions together puts the change at a 3-6% improvement — inside the noise band. It is
+kept because removing provably redundant work is correct regardless, not because the
+clock proved it.
+
 ## 5.99 Force computation: what parallelising it would and would not buy
 
 Repulsion is the largest remaining cost (58% of a large-scale frame). Three experiments
