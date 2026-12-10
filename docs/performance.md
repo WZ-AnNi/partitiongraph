@@ -297,6 +297,19 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.01 Engine-level optimisation, round 4 (2026-12-10)
+
+| Waste | Fix | Measured |
+|---|---|---|
+| **Collision query box was the global worst case.** Every node queried `maxR*2 + padding`, but two circles only overlap within `r_i + r_j + padding`, and `r_j <= maxR`. Sizing the box per node is exact and smaller | per-node `r_i + maxR + padding` | collisions **25.3 -> 21.3 ms** (medium), **139.2 -> 120.1 ms** (large). Resolved count shifts by 1 (query order affects projection order, by design); suite exactness assertions still pass |
+| **Every cluster rescanned all nodes to find its members.** 100 clusters x 20k nodes = 2M comparisons per frame | optional `members` on the bubble-field options; pipeline builds one id->node map per run | contour **25.7 -> 22.3 ms** (medium), **113.0 -> 107.0 ms** (large) |
+
+Reverted attempt, for the record: incremental re-bucketing between collision passes.
+`reindexInPlace` still walks all n items three times, so patching only the moved nodes
+saved nothing (medium 26.3 vs 26.3 ms, large 127.3 vs 130.0 ms). Making it a true
+incremental index would need per-item bucket tracking, which is a larger change with an
+unproven payoff.
+
 ## 6.02 Engine-level optimisation, round 3 (2026-12-10)
 
 Two more stalled fixed-point loops, both found by instrumenting them rather than
