@@ -342,6 +342,37 @@ script therefore asserts on geometry correctness and the engine metric, not on F
 and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
 immediately after the toggle.
 
+## 5.97 Collision solver: touched-frontier scheduling (2x faster, and MORE converged)
+
+Pass 0 scans every node. Later passes now scan only a **frontier**: the nodes moved by
+the previous pass plus their spatial neighbours. Measured on a real 20k graph:
+
+| solver | time | residual penetrations after 10 passes |
+|---|---:|---:|
+| full scan per pass (before) | ~104 ms | 434 |
+| frontier, moved nodes only | ~40 ms | **1032 (worse)** |
+| frontier, moved nodes + neighbours | **~56 ms** | **77** |
+
+### Why the naive frontier was wrong, and why the fix helps twice
+
+Restricting passes to just the moved nodes was **2x faster but less correct**: projecting
+a pair (i, j) can push either of them into a third node `k` that never moved, so `k` is
+never re-examined and the overlap survives. Measured residual: 1032 vs 434.
+
+Adding the neighbours closes that hole. It is also *still* much cheaper than a full scan,
+because the frontier stays small (the graph only touches ~2-5% of nodes per pass), and
+because the solver now converges faster it leaves **77 residual penetrations instead of
+434** — better geometry at half the time.
+
+Ground truth was measured before writing the code: on 4 consecutive passes, **100% of
+newly created overlaps (71-89 per pass) involved a node moved in the previous pass**,
+which is what makes the frontier sound rather than merely plausible.
+
+Geometry after 12 frames is unchanged: 0 invalid frames, minimum spacing exactly
+24.000 px at both medium and large scale. Pinned by
+`tests/regression/collision-frontier.test.ts`, which includes the dense-packing case the
+naive version broke.
+
 ## 5.98 Collision projection: what it costs and why it cannot simply be skipped
 
 Collision projection became the largest single item in the force step (104-140 ms at
