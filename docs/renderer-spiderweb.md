@@ -5,6 +5,26 @@ renderer and deliberately does not try to be: no layout, no plugin system, no sp
 or text atlas, no per-element scene graph. It knows the four primitive kinds this
 engine emits and draws each as one batch.
 
+## Stroke buffer upload: the second half of the 6-vs-8 stride bug
+
+Reported symptom: floating/detached contour arcs, an empty polygon with no nodes, and
+long stray lines crossing the scene.
+
+The stroke vertex layout is `arrayStride: 32` = **8 floats per instance** (vec4 segment,
+half-width, packed colour, 2 floats padding). `SceneBuilder` allocates and writes with
+stride 8, as pinned by `stroke-layout.test.ts`. But the WebGPU upload used
+`strokeInstance.subarray(0, scene.strokeCount * 6)` — it sent only 6 floats per instance.
+
+So the last quarter of the GPU buffer was never refreshed and kept the PREVIOUS frame's
+coordinates. Because only some instances were stale, the result looked like a handful of
+ghost shapes rather than an obviously broken scene — and pixel-count assertions still
+passed because plenty of correct geometry was painted.
+
+Fix: upload `scene.strokeCount * 8` floats. Verified visually at 1k/10 clusters, 5k/30
+clusters and 5k with the worker path: all contours closed, no stray arcs or lines.
+Pinned by `tests/renderer-spiderweb/stroke-upload.test.ts`, which asserts the layout, the
+writer and the upload all agree on 8 floats per instance.
+
 ## Backends
 
 | Path | Requirement | Draw calls per frame |

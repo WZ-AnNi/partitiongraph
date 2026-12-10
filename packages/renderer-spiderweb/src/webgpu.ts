@@ -622,7 +622,15 @@ export class WebGpuBackend {
     // rebuilt) removes ~2 MB/frame during camera motion.
     const strokeSlot = this.slot("strokes", Math.max(16, scene.strokeCount * 32), U_INSTANCE);
     if (scene.strokeCount > 0 && scene.strokeRevision !== this.uploadedStrokeRevision) {
-      this.device.queue.writeBuffer(strokeSlot.buffer, 0, scene.strokeInstance.subarray(0, scene.strokeCount * 6) as Float32Array<ArrayBuffer>);
+      // Upload the FULL 8 floats per instance.
+      //
+      // The vertex layout is `arrayStride: 32` (8 floats). Uploading only 6 floats per
+      // instance left a quarter of the buffer holding whatever the previous frame had
+      // written, so the tail of every region's outline was drawn from stale coordinates --
+      // the floating/detached contour arcs reported as "ghosting". Reads at offsets 0-23 of
+      // each instance were correct, which is why it looked like a few stray shapes rather
+      // than a uniformly broken outline.
+      this.device.queue.writeBuffer(strokeSlot.buffer, 0, scene.strokeInstance.subarray(0, scene.strokeCount * 8) as Float32Array<ArrayBuffer>);
       this.uploadedStrokeRevision = scene.strokeRevision;
     }
     // Hard boundaries are small and only drawn on request; keep the generic path.
