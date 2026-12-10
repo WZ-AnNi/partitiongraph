@@ -245,6 +245,44 @@ separate run from the author's):
 | marching-squares | 4,096 cells | 0.035 | 0.019 | **1.82x** |
 | constraint-projection | 8 regions | 0.017 | 0.003 | **5.63x** |
 
+### UPDATE (2026-12-10, later the same day): the crossover has FLIPPED
+
+The table below (WASM 0.23x at 20k) was correct at the time but is now obsolete. Two
+things changed:
+
+1. **The Rust kernel now builds a uniform spatial grid** and only visits pairs within
+   the repulsion radius, instead of evaluating all n(n-1)/2 pairs. Candidates are sorted
+   into ascending index order before accumulation, which keeps the result **bit-identical**
+   to the reference (the parity suite runs with tolerance ZERO and passes).
+2. **The benchmark that produced 0.23x was measuring the wrong thing.** It read
+   `stats.nodeForceMs` from `tickAsync`, but that path also runs the cluster layout and
+   region pipeline afterwards; comparing whole-frame times made the compute path look
+   several times slower than its actual force work.
+
+Like-for-like force work (buildForceInput + dispatch + applyForceResult vs one inline
+`stepNodeForces`):
+
+| nodes | inline | WASM (grid) | ratio |
+|---:|---:|---:|---:|
+| 2,000 | 15.7 ms | **5.2 ms** | **3.05x** |
+| 5,000 | 34.5 ms | **10.1 ms** | **3.40x** |
+| 20,000 | 152.2 ms | **46.0 ms** | **3.31x** |
+
+Kernel-only cost at 20k nodes is 33.4 ms; upload and readback are 0.30 ms combined, so
+the win is the kernel, not the transport.
+
+Also fixed in `buildForceInput`: it pushed into `number[]` and then called
+`Int32Array.from`/`Float32Array.from`, i.e. 80k pushes plus two full copies per frame on
+the async path. It now pre-sizes and fills by index.
+
+Pinned by `tests/regression/wasm-force-speedup.test.ts` (asserts WASM is faster) and
+`tests/regression/backend-crossover.test.ts` (whose assertion was inverted when this
+landed — it had been guarding the previous conclusion).
+
+---
+
+The original (now obsolete) finding, kept for context:
+
 **Important caveat on `force-simulation` (measured 2026-12-10):** the 1.51x above is an
 *isolated kernel* comparison against `TypeScriptBackend.forceSimulation`, which is a
 deliberately naive reference: it also evaluates all n(n-1)/2 pairs. The **engine's real

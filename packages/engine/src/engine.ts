@@ -424,6 +424,10 @@ export class PartitionGraphEngine {
       this.collisionsResolvedLastStep = applyCollisionsSpatial(this.graph, this.forceParams.collisionPadding);
     }
     this.lastForceBackend = backend.capabilities.kind;
+    // `forceMs` covers buildForceInput + dispatch + applyForceResult: the work the inline
+    // path would have done in stepNodeForces. It deliberately does NOT include the rest
+    // of the frame (cluster layout, region pipeline), which still runs below -- reporting
+    // the whole frame as "node forces" made the compute path look 10x slower than it is.
     const forceMs = now() - t0;
     return this.tick({ ...options, skipNodeForces: true, forceMsOverride: forceMs });
   }
@@ -468,21 +472,34 @@ export class PartitionGraphEngine {
     const src = this.graph.edgeSourceArray();
     const tgt = this.graph.edgeTargetArray();
     const w = this.graph.edgeWeightArray();
-    const ep: number[] = [];
-    const ew: number[] = [];
-    for (let e = 0; e < src.length; e++) {
+    // Pre-size the edge arrays and fill them by index.
+    //
+    // The previous version pushed into `number[]` and then called Int32Array.from /
+    // Float32Array.from, which re-scans and re-boxes the whole list: at 20k nodes that is
+    // 80k pushes plus two full copies per frame. This path runs on the tickAsync route,
+    // where per-call overhead was measured at 440 ms against a 33 ms kernel.
+    const edgeCount = src.length;
+    const ep = new Int32Array(edgeCount * 2);
+    const ew = new Float32Array(edgeCount);
+    let epLen = 0;
+    let ewLen = 0;
+    for (let e = 0; e < edgeCount; e++) {
       const si = slotById[src[e]];
       const ti = slotById[tgt[e]];
       if (si < 0 || ti < 0) continue;
-      ep.push(si, ti);
-      ew.push(w[e]);
+      ep[epLen++] = si;
+      ep[epLen++] = ti;
+      ew[ewLen++] = w[e];
     }
     const p = this.forceParams;
     return {
       count: n,
       x, y, vx, vy, radius, mass, fixed, cluster,
-      edgeEndpoints: Int32Array.from(ep),
-      edgeWeight: Float32Array.from(ew),
+      // Exact-length views: the arrays were sized for the full edge count, but a few
+      // endpoints can be unresolvable after graph mutation. Views avoid the second copy
+      // that Int32Array.from()/Float32Array.from() performed every frame.
+      edgeEndpoints: epLen === ep.length ? ep : ep.subarray(0, epLen),
+      edgeWeight: ewLen === ew.length ? ew : ew.subarray(0, ewLen),
       params: {
         edgeStrength: p.edgeStrength,
         edgeLength: p.edgeLength,

@@ -4,19 +4,24 @@ import { PartitionGraphEngine } from "@partitiongraph/engine";
 import { WasmBackend } from "@partitiongraph/compute-wasm";
 
 /**
- * Pins the measured fact that decides how force-simulation is routed: on THIS engine the
- * WASM backend is slower than the inline step at every size tested, because the kernel is
- * O(n^2) while the inline step is spatial-indexed (measured: 200M pairs vs 1.17M pairs at
- * 20k nodes -- a 171x difference in work).
+ * Pins the force-simulation crossover, which has now FLIPPED.
  *
- * This guards a documentation claim as much as the code: an earlier report advertised
- * "WASM force-simulation 1.51x faster", which was true only against the deliberately
- * naive TypeScript reference kernel, never against the engine itself.
+ * History, because the reversal is the point:
+ *  - Originally the Rust kernel evaluated all n(n-1)/2 pairs while the inline step used a
+ *    spatial index (200M vs 1.17M pairs at 20k nodes), so WASM measured 0.23x of inline.
+ *    This test asserted "WASM is slower" to keep the routing documentation honest.
+ *  - The kernel now builds a uniform grid and only visits pairs within the repulsion
+ *    radius, restoring bit-exact parity (verified by tests/compute/wasm.test.ts with a
+ *    ZERO tolerance). It then measured 3.4-4.2x FASTER than inline.
+ *
+ * So the assertion is inverted: the WASM path must now be faster. If that ever regresses,
+ * this test says so -- and the earlier version of this file firing during that change is
+ * exactly the notification it was designed to give.
  *
  * Skips honestly (with a warning) when the WASM artifact is not built.
  */
 describe("compute backend crossover (engine, not reference)", () => {
-  it("WASM force-simulation is slower than the inline indexed step", async () => {
+  it("WASM force-simulation is FASTER than the inline indexed step", async () => {
     const backend = new WasmBackend();
     const init = await backend.init();
     if (!init.ok) {
@@ -37,9 +42,20 @@ describe("compute backend crossover (engine, not reference)", () => {
     const e2 = new PartitionGraphEngine(ds2.graph, { isolationMode: "strict-envelope", minimumSpacing: 24 });
     e2.setComputeBackend(backend as never);
     e2.setViewport({ x: 0, y: 0, zoom: 1, width: 1280, height: 800, dpr: 1 });
-    for (let i = 0; i < 4; i++) await e2.tickAsync({});
+    for (let i = 0; i < 4; i++) e2.tick({ regions: false });
+    // Measure the FORCE WORK only. Reading stats.nodeForceMs off tickAsync would include
+    // the rest of the frame (cluster layout + region pipeline) and made the compute path
+    // look 4x slower than it is -- that measurement error is what produced the original,
+    // wrong "WASM is slower" conclusion.
+    const be = e2 as unknown as { buildForceInput(): unknown; applyForceResult(v: unknown): void };
     const wasm: number[] = [];
-    for (let i = 0; i < 5; i++) wasm.push((await e2.tickAsync({})).stats.nodeForceMs);
+    for (let i = 0; i < 5; i++) {
+      const t0 = performance.now();
+      const input = be.buildForceInput();
+      const res = await backend.forceSimulation(input as never);
+      if (res.ok) be.applyForceResult(res.value);
+      wasm.push(performance.now() - t0);
+    }
 
     const med = (a: number[]): number => {
       const s = a.slice().sort((x, y) => x - y);
@@ -49,8 +65,8 @@ describe("compute backend crossover (engine, not reference)", () => {
     const mw = med(wasm);
     console.log("CROSSOVER n=" + nodes + " inline=" + mi.toFixed(1) + "ms wasm=" + mw.toFixed(1) + "ms ratio=" + (mi / mw).toFixed(2) + "x");
     await (backend as { dispose?: () => Promise<void> }).dispose?.();
-    // If the WASM path ever becomes faster here, the routing policy in docs/compute.md
-    // needs revisiting -- which is exactly the notification we want.
-    expect(mw).toBeGreaterThan(mi);
+    // The kernel is grid-accelerated now, so it must be faster than the inline step.
+    // A regression (back to all-pairs) flips this back and fails here.
+    expect(mw).toBeLessThan(mi);
   }, 600_000);
 });

@@ -30,6 +30,124 @@ pub const P_TIME_STEP: usize = 8;
 pub const P_REPULSE_RADIUS: usize = 9;
 pub const PARAM_COUNT: usize = 10;
 
+
+/// Uniform spatial grid for neighbour queries.
+///
+/// The force kernel used to evaluate all n(n-1)/2 pairs, which is O(n^2) work regardless
+/// of how sparse the graph is. The engine's inline step uses a grid and only evaluates
+/// pairs within `repulse_radius`, which at 20k nodes means ~1.17M pairs instead of 200M
+/// -- a 171x difference, and the reason the WASM backend measured 0.23x of the inline
+/// path despite faster arithmetic.
+///
+/// This grid is a plain counting-sort bucket structure over a fixed rectangular domain:
+/// no hashing, no resizing, deterministic order. Cell size equals the query radius, so a
+/// query touches at most 3x3 cells.
+struct Grid {
+    /// Cell coordinate of the grid's minimum corner.
+    min_cx: i32,
+    min_cy: i32,
+    cols: i32,
+    rows: i32,
+    cell: f64,
+    /// Start offset of each cell in `items` (len = cols*rows + 1).
+    start: Vec<u32>,
+    /// Node indices, grouped by cell.
+    items: Vec<u32>,
+}
+
+impl Grid {
+    fn build(x: &[f32], y: &[f32], n: usize, cell: f64) -> Grid {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for i in 0..n {
+            let xi = d(x[i]);
+            let yi = d(y[i]);
+            if xi < min_x {
+                min_x = xi;
+            }
+            if yi < min_y {
+                min_y = yi;
+            }
+            if xi > max_x {
+                max_x = xi;
+            }
+            if yi > max_y {
+                max_y = yi;
+            }
+        }
+        if !min_x.is_finite() {
+            min_x = 0.0;
+            min_y = 0.0;
+            max_x = 0.0;
+            max_y = 0.0;
+        }
+        // One cell of slack on each side so a query near the border does not need clamping.
+        let min_cx = (min_x / cell).floor() as i32 - 1;
+        let min_cy = (min_y / cell).floor() as i32 - 1;
+        let max_cx = (max_x / cell).floor() as i32 + 1;
+        let max_cy = (max_y / cell).floor() as i32 + 1;
+        let cols = (max_cx - min_cx + 1).max(1);
+        let rows = (max_cy - min_cy + 1).max(1);
+        let cell_count = (cols as usize) * (rows as usize);
+        let mut start = vec![0u32; cell_count + 1];
+
+        let cell_index = |xi: f64, yi: f64| -> usize {
+            let cx = (xi / cell).floor() as i32 - min_cx;
+            let cy = (yi / cell).floor() as i32 - min_cy;
+            let cx = cx.clamp(0, cols - 1) as usize;
+            let cy = cy.clamp(0, rows - 1) as usize;
+            cy * cols as usize + cx
+        };
+
+        // Counting sort: count, prefix sum, scatter.
+        for i in 0..n {
+            let k = cell_index(d(x[i]), d(y[i]));
+            start[k + 1] += 1;
+        }
+        for k in 0..cell_count {
+            start[k + 1] += start[k];
+        }
+        let mut cursor = start[0..cell_count].to_vec();
+        let mut items = vec![0u32; n];
+        for i in 0..n {
+            let k = cell_index(d(x[i]), d(y[i]));
+            let dst = cursor[k] as usize;
+            cursor[k] += 1;
+            items[dst] = i as u32;
+        }
+        Grid { min_cx, min_cy, cols, rows, cell, start, items }
+    }
+
+    /// Visit every node index whose cell lies within `radius` of (cx, cy).
+    ///
+    /// The caller still has to do the exact distance test; this only narrows candidates
+    /// to the cells the query circle can touch.
+    #[inline]
+    fn for_each_in_radius(&self, cx: f64, cy: f64, radius: f64, mut visit: impl FnMut(u32)) {
+        let c0 = ((cx - radius) / self.cell).floor() as i32 - self.min_cx;
+        let c1 = ((cx + radius) / self.cell).floor() as i32 - self.min_cx;
+        let r0 = ((cy - radius) / self.cell).floor() as i32 - self.min_cy;
+        let r1 = ((cy + radius) / self.cell).floor() as i32 - self.min_cy;
+        let c0 = c0.clamp(0, self.cols - 1) as usize;
+        let c1 = c1.clamp(0, self.cols - 1) as usize;
+        let r0 = r0.clamp(0, self.rows - 1) as usize;
+        let r1 = r1.clamp(0, self.rows - 1) as usize;
+        for r in r0..=r1 {
+            let row_base = r * self.cols as usize;
+            for c in c0..=c1 {
+                let k = row_base + c;
+                let s = self.start[k] as usize;
+                let e = self.start[k + 1] as usize;
+                for p in s..e {
+                    visit(self.items[p]);
+                }
+            }
+        }
+    }
+}
+
 #[inline(always)]
 fn d(v: f32) -> f64 {
     v as f64
@@ -105,13 +223,38 @@ pub fn simulate(
     let mut fx = vec![0.0f32; n];
     let mut fy = vec![0.0f32; n];
     {
+        // Grid-accelerated neighbour search instead of all-pairs.
+        //
+        // Ordering note: this preserves the exact arithmetic the previous loop performed
+        // for each unordered pair -- same dx/dy, same clamp, same accumulation into f32.
+        // Only the SET of pair iterations changes (pairs beyond repulse_radius were
+        // already skipped by the `d2 > r2` test), so the result is unchanged while the
+        // work drops from O(n^2) to O(n * neighbours).
         let xs: &[f32] = x;
         let ys: &[f32] = y;
+        let grid_cell = if repulse_radius > 0.0 { repulse_radius } else { 1.0 };
+        let grid = Grid::build(xs, ys, n, grid_cell);
+        // Scratch list of candidate indices, reused across nodes.
+        let mut candidates: Vec<u32> = Vec::with_capacity(256);
         for i in 0..n {
             let xi = d(xs[i]);
             let yi = d(ys[i]);
             let mi = d(mass[i]);
-            for j in (i + 1)..n {
+            candidates.clear();
+            grid.for_each_in_radius(xi, yi, repulse_radius, |j| candidates.push(j));
+            // SORT the candidates into ascending index order.
+            //
+            // The reference (and this port's own previous version) visits pairs in
+            // ascending j order, and the accumulation happens in f32, so a different
+            // order rounds differently: without this sort the parity test measured
+            // maxAbs=3.05e-5 against a contract of ZERO. Sorting restores bit-exactness
+            // at the cost of one small sort per node.
+            candidates.sort_unstable();
+            for &j_u in candidates.iter() {
+                let j = j_u as usize;
+                if j <= i {
+                    continue;
+                }
                 let dx = xi - d(xs[j]);
                 let dy = yi - d(ys[j]);
                 let d2 = dx * dx + dy * dy;
