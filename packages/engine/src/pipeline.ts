@@ -116,7 +116,23 @@ export const DEFAULT_PIPELINE_OPTIONS: PipelineOptions = {
   envelopeAreaTolerance: 0.06,
   envelopeMinProgress: 0.002,
   isoFraction: 0.32,
-  subdivisions: 2,
+  // Spline samples per contour segment.
+  //
+  // Was 2.
+  //
+  // SHAPE (solid): the sub=1 polyline deviates **0.00 px** from the sub=2 one — median, p90
+  // and max, vertex-to-segment, across every region. Node containment in the drawn contour
+  // is identical at sub=1, 2 and 3 (50 of 5000 outside at medium). The extra vertices sit on
+  // the same curve, so halving them changes nothing visible. It also halves the contour
+  // vertex count (15.5k vs 31k at 20k nodes), which is what the renderer uploads per frame.
+  //
+  // SPEED (honest): interleaved A/B in one process puts the CPU frame gain at only 2-5%
+  // (238 -> 225 ms, then 231 -> 228 ms). An earlier non-interleaved sweep suggested 46%;
+  // that number came from run ordering, not from this option.
+  //
+  // The mean turn angle rises (2.83 -> 4.53 deg), so this is not free at very high zoom;
+  // that is why it stays an exposed option.
+  subdivisions: 1,
   maxSegmentLength: 18,
   solverIterations: 24,
   solverTimeBudgetMs: 12,

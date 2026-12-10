@@ -342,6 +342,41 @@ script therefore asserts on geometry correctness and the engine metric, not on F
 and the earlier "worker made it slower (14 fps)" reading was a stale FPS average sampled
 immediately after the toggle.
 
+## 5.93 Subdivisions 2 -> 1: half the vertices, same shape, small speed win
+
+Contour smoothing was ~44 ms of the contour stage. Measured effect of `subdivisions`:
+
+| sub | frame | contour vertices | nodes outside their contour | mean turn angle |
+|---:|---:|---:|---:|---:|
+| 1 | 263 ms* | 15,515 | 50 | 4.53 deg |
+| 2 | 384 ms* | 31,030 | 50 | 2.83 deg |
+| 3 | 411 ms* | 46,545 | 50 | — |
+
+\* **those three numbers are contaminated** — see the correction below.
+
+### The shape claim holds, the speed claim does not
+
+The **shape** result is solid: the sub=1 polyline deviates **0.00 px** from the sub=2 one
+(median, p90 AND max, measured as vertex-to-segment distance across every region). The
+extra vertices sit on the same curve, so halving them changes nothing visible. Containment
+is identical (50 outside at every level).
+
+The **speed** result did not survive a proper A/B. Interleaved runs in one process:
+
+| round | sub=2 | sub=1 |
+|---|---:|---:|
+| 1 | 238 ms | 225 ms |
+| 2 | 231 ms | 228 ms |
+
+So the real gain is **2-5%**, not the 46% the first sweep suggested. That earlier sweep ran
+all sub=1 samples before all sub=2 samples, which is exactly the ordering trap this
+project's benchmark harness exists to prevent — and I walked into it again while writing
+the harness. The 263/384/411 numbers are kept above only to show what the trap looks like.
+
+Default is now **1**. It is kept because the quality cost is measurably zero and it halves
+the contour vertex count (GPU upload and fill work drop with it), not because it makes the
+CPU frame meaningfully faster.
+
 ## 5.94 Contour resolution was 72 for no benefit — lowered to 48
 
 Contour is 85% of the region pipeline (94 ms of 110 ms at 20k nodes), and the pipeline is
