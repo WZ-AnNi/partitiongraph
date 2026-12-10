@@ -297,6 +297,51 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.002 Offloading the region pipeline to a Worker: feasibility measured
+
+Decided by measurement, not intuition. Four numbers decide it (all at 20k nodes, pinned
+by `tests/regression/worker-offload-feasibility.test.ts`):
+
+| Question | Measurement | Verdict |
+|---|---|---|
+| How much data crosses the boundary? | 312 KB input for 20k nodes | negligible |
+| What does copying cost? | **0.08 ms** | negligible |
+| What is the real worker round trip? | **0.45 ms** (node `worker_threads`, same payload) | negligible |
+| What would be offloaded? | pipeline **~116 ms/tick** (~34% of a 375 ms frame) | worth it |
+
+Overhead is **0.5%** of the work it would remove, so latency is not the obstacle.
+
+### Two things that had to be checked before that conclusion was trustworthy
+
+1. **A cached measurement made the pipeline look 6x cheaper than it is.** Running
+   `runRegionPipeline` repeatedly on the same snapshot measured 20.6 ms — because the
+   cluster-version cache made every call after the first a hit. On a *changing* snapshot
+   it is 127.7 ms (5.6x more). Quoting the cached number would have understated the
+   offloadable work by 6x and led to the wrong conclusion.
+2. **The pipeline does not feed back into node positions.** Measured: regions-only ticks
+   move 0 of 5000 nodes; layout-only ticks move 4949. So geometry may legitimately be
+   computed from the previous frame's snapshot — there is no circular dependency.
+
+### Does one frame of lag break the invariants?
+
+| Check | Fresh geometry | Geometry 2 frames stale |
+|---|---|---|
+| nodes outside their own region | 0.0% | **0.0%** (1 of 5000) |
+| min distance between region boundaries | 24.000 px | **24.000 px** |
+| touching region pairs | 0 | **0** |
+
+The reason is structural: a region's hard boundary is a power-diagram cell defined by
+cluster centroids, which move only 5-6 px per frame — far below the 24 px spacing — so a
+one-frame-old cell is still separated and still contains its cloud.
+
+### Honest status
+
+This round established **feasibility with numbers, not an implementation.** What is
+measured above says the work is worth doing; what is *not* done is the Worker transport,
+the protocol, and the async frame loop. That is the next step, and it is a larger change
+than any optimisation shipped so far because it makes `tick()` asynchronous at the
+engine boundary.
+
 ## 6.005 Compute backends are not a shortcut for force simulation
 
 Answering "should heavy work move off the main thread / into WASM?" with measurement
