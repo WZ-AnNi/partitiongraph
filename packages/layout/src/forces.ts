@@ -398,7 +398,7 @@ export function applyCollisionsSpatial(graph: Graph, padding: number, maxPasses 
       hash.update(ids[i], { minX: xs[i], minY: ys[i], maxX: xs[i], maxY: ys[i] });
     }
     hash.reindex();
-    const resolved = collisionPassDense(graph, hash, padding, pad, scratch, box, slotById);
+    const resolved = collisionPassDense(graph, hash, padding, pad, scratch, box, slotById, maxR);
     total += resolved;
     if (resolved === 0) break;
   }
@@ -437,7 +437,8 @@ function collisionPassDense(
   pad: number,
   scratch: { items: number[]; clear(): void; size: number },
   box: { minX: number; minY: number; maxX: number; maxY: number },
-  slotById: Int32Array
+  slotById: Int32Array,
+  maxR: number
 ): number {
   const n = graph.nodeCount;
   const xs = graph.xArray();
@@ -450,10 +451,15 @@ function collisionPassDense(
     const ri = radius[i];
     const xi = xs[i];
     const yi = ys[i];
-    box.minX = xi - pad;
-    box.minY = yi - pad;
-    box.maxX = xi + pad;
-    box.maxY = yi + pad;
+    // Query box sized to THIS node's actual reach: two circles collide only when
+    // their centres are within (r_i + r_j + padding). Since r_j <= maxR, a box of
+    // r_i + maxR + padding is exact and, for the common small node, several times
+    // smaller than the global `pad` -- fewer cells touched per query, same result.
+    const reach = ri + maxR + padding;
+    box.minX = xi - reach;
+    box.minY = yi - reach;
+    box.maxX = xi + reach;
+    box.maxY = yi + reach;
     hash.query(box, scratch as never);
     const idI = ids[i];
     const items = scratch.items;
