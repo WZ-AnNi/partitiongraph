@@ -297,6 +297,34 @@ other — the difference between renderers is now a rounding error on a frame th
   500,000 edges per frame, and at 6 s/frame the browser harness cannot produce a
   meaningful throughput number.
 
+## 6.005 Compute backends are not a shortcut for force simulation
+
+Answering "should heavy work move off the main thread / into WASM?" with measurement
+rather than intuition: **no, not for force simulation on this engine.**
+
+The compute kernels evaluate all n(n-1)/2 pairs. The engine's inline step uses the
+spatial neighbour index. At 20k nodes that is 199,990,000 pairs versus 1,167,023 — a
+**171x** difference in work, which no amount of native-code speed recovers.
+
+End-to-end on the real engine (same graph, same frames):
+
+| nodes | inline (indexed) | WASM (all-pairs) | ratio |
+|---:|---:|---:|---:|
+| 500 | 3.6 ms | 4.0 ms | 0.91x |
+| 1,000 | 7.9 ms | 11.7 ms | 0.68x |
+| 2,000 | 11.6 ms | 22.3 ms | 0.52x |
+| 5,000 | 38.5 ms | 80.9 ms | 0.48x |
+| 20,000 | 260.1 ms | 1124.0 ms | 0.23x |
+
+Upload/readback are negligible (0.2 ms at 20k nodes), so this is kernel work. Pinned by
+`tests/regression/backend-crossover.test.ts`, which fails if the WASM path ever becomes
+faster — that would mean the routing policy needs revisiting.
+
+The general lesson, and the reason this section exists: **an isolated kernel benchmark
+can reverse its verdict once you compare against the algorithm the engine actually
+runs.** The same table in `docs/compute.md` now carries this caveat next to the
+"1.51x faster" figure it qualifies.
+
 ## 6.01 Engine-level optimisation, round 4 (2026-12-10)
 
 | Waste | Fix | Measured |
