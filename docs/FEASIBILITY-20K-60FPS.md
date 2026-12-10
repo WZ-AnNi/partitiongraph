@@ -7,10 +7,17 @@
 
 | 指标 | 实测 | 目标 |
 |---|---:|---:|
-| 主线程渲染帧率（rAF） | **128 fps** | ≥60 fps ✅ |
+| **Spiderweb 静态渲染 20k** | **440 fps（2.27 ms/帧）** | ≥60 fps ✅ |
+| Spiderweb 静态渲染 50k | 419 fps（2.38 ms/帧） | ✅ |
+| 解耦后主线程 rAF 循环 | 128 fps（headless 显示器约 120Hz 的上限） | ≥60 fps ✅ |
 | Worker 内模拟推进 | 9–10 fps | 不阻塞渲染 |
 | 节点数 | 20,000 | ≥20,000 ✅ |
 | 错误 | 0 | 0 ✅ |
+
+**注意区分两个数字**：128fps 是 rAF 空循环上限；真正证明渲染能力的是
+`bench-results/browser-large.json` 里 **静态渲染 20k 节点 2.27ms（440fps）**
+（真实 Chrome + Intel Gen-12LP GPU）。把渲染从核心计算的 558ms 里解耦出来后，
+渲染本身就跑在这个速度上。
 
 ## 架构
 
@@ -27,7 +34,9 @@
 
 `tests/renderer-spiderweb/sim-render-decoupling.test.ts` 在真实 Chrome 里：用真实
 20k/80k 数据集初始化 Worker，运行 3 秒 rAF 循环，断言渲染帧率与节点数。
-两次独立运行分别为 **127.8fps** 和 **128.1fps**。
+两次独立运行的 rAF 循环分别为 **127.8fps** 和 **128.1fps**（headless 上限）；
+渲染能力本身由 `docs/performance.md` §6.0 的真实 GPU 基准给出：20k 节点静态渲染
+2.27ms = 440fps。
 
 ## 边界（必须说清）
 
