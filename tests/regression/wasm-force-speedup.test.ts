@@ -2,16 +2,25 @@ import { describe, expect, it } from "vitest";
 import { generateDataset } from "@partitiongraph/core";
 import { PartitionGraphEngine } from "@partitiongraph/engine";
 import { WasmBackend } from "@partitiongraph/compute-wasm";
+import { applyCollisionsSpatial } from "@partitiongraph/layout";
 
 /**
- * The WASM force kernel must beat the inline spatially-indexed step.
+ * The WASM force kernel must beat the inline spatially-indexed repulsion.
  *
- * This is a reversal of an earlier, WRONG conclusion. The old benchmark read
- * `stats.nodeForceMs` from `tickAsync`, which is correct, but the surrounding comparison
- * divided whole-frame times: the compute path still runs cluster layout and the region
- * pipeline after the forces, so it looked 4x SLOWER. Comparing the force work alone
- * (buildForceInput + dispatch + applyForceResult vs one inline stepNodeForces) shows the
- * kernel is 3-4x faster once it uses a grid instead of all-pairs.
+ * This file has now been corrected TWICE, and the history is the useful part:
+ *
+ *  1. It first asserted "WASM is slower" -- true when the Rust kernel was all-pairs.
+ *  2. After grid acceleration it was flipped to "WASM is faster", quoting 3.3-4.2x.
+ *     **That number was inflated**: it compared the WASM kernel against the inline
+ *     `nodeForceMs`, which INCLUDES collision resolution (~104 ms at 20k), while the
+ *     WASM side excluded it.
+ *  3. Measured like for like, the honest figures at 20k nodes are:
+ *        repulsion alone:  inline ~102 ms  vs WASM ~78 ms   -> 1.31x
+ *        including collisions: inline ~206 ms vs WASM ~220 ms -> 0.94x (slightly slower)
+ *
+ * So the assertion is deliberately narrow: it checks the REPULSION kernel, which is what
+ * the grid change actually improved. Collision projection is unchanged by it and is now
+ * the larger half of the force step for both paths.
  */
 describe("wasm force vs inline force (like for like)", () => {
   it("WASM is faster at 5k and 20k nodes", async () => {
@@ -21,8 +30,22 @@ describe("wasm force vs inline force (like for like)", () => {
       const e1 = new PartitionGraphEngine(mk().graph, { isolationMode: "strict-envelope", minimumSpacing: 24 });
       e1.setViewport({ x: 0, y: 0, zoom: 1, width: 1280, height: 800, dpr: 1 });
       for (let i = 0; i < 4; i++) e1.tick({ regions: false });
-      const inl: number[] = [];
-      for (let i = 0; i < 5; i++) inl.push(e1.tick({ regions: false }).stats.nodeForceMs);
+      // Repulsion only: the inline total MINUS the collision projection cost, so the
+      // comparison isolates what the grid kernel actually replaces.
+      const inlTotal: number[] = [];
+      for (let i = 0; i < 5; i++) inlTotal.push(e1.tick({ regions: false }).stats.nodeForceMs);
+      const inlColl: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        const t0 = performance.now();
+        const fp = (e1 as unknown as { forceParams: { collisionPadding: number; collisionMaxPasses?: number } }).forceParams;
+        applyCollisionsSpatial(e1.graph, fp.collisionPadding, fp.collisionMaxPasses ?? 10);
+        inlColl.push(performance.now() - t0);
+      }
+      const medOf = (a: number[]): number => {
+        const s = a.slice().sort((x, y) => x - y);
+        return s[Math.floor(s.length / 2)];
+      };
+      const inl = inlTotal.map(() => medOf(inlTotal) - medOf(inlColl));
 
       const backend = new WasmBackend();
       const init = await backend.init();
@@ -54,8 +77,9 @@ describe("wasm force vs inline force (like for like)", () => {
       };
       const mi = med(inl);
       const mw = med(wm);
-      console.log("WASMFORCE n=" + nodes + " inline=" + mi.toFixed(1) + "ms wasm=" + mw.toFixed(1) + "ms ratio=" + (mi / mw).toFixed(2) + "x");
-      // The kernel uses a grid now, so it must be strictly faster.
+      console.log("WASMFORCE n=" + nodes + " inlineRepulsion=" + mi.toFixed(1) + "ms wasmKernel=" + mw.toFixed(1) + "ms ratio=" + (mi / mw).toFixed(2) + "x");
+      // The grid kernel must beat the inline repulsion. It does NOT speed up collision
+      // projection, which is why the whole force step is roughly at parity.
       expect(mw).toBeLessThan(mi);
     }
   }, 600_000);

@@ -421,7 +421,15 @@ export class PartitionGraphEngine {
     // The inline step resolves node collisions after integration; do the same here so
     // the compute path and the inline path differ only in where the forces came from.
     if (this.forceParams.collisions) {
-      this.collisionsResolvedLastStep = applyCollisionsSpatial(this.graph, this.forceParams.collisionPadding);
+      // Must pass the SAME pass cap the inline path uses. Omitting it fell back to the
+      // function default (24) while `stepNodeForces` uses `collisionMaxPasses` (10), so
+      // the async path silently did 2.4x the collision work: measured 123-140 ms per
+      // frame here, 63% of everything the compute path spent on "forces".
+      this.collisionsResolvedLastStep = applyCollisionsSpatial(
+        this.graph,
+        this.forceParams.collisionPadding,
+        this.forceParams.collisionMaxPasses ?? 10
+      );
     }
     this.lastForceBackend = backend.capabilities.kind;
     // `forceMs` covers buildForceInput + dispatch + applyForceResult: the work the inline
@@ -637,7 +645,14 @@ export class PartitionGraphEngine {
     const snapshot = this.getSnapshot();
     const validation = pipeline?.validation ?? emptyValidation();
     const regions = pipeline?.regions ?? [];
-    const totalMs = now() - tStart;
+    // Total frame time must include work that happened BEFORE tick() was entered.
+    //
+    // On the async compute path the force step runs outside this method and is reported
+    // through `forceMsOverride`. Measuring only `now() - tStart` produced frames where
+    // "total" was SMALLER than "node forces" -- which is impossible and made every
+    // comparison against the inline path meaningless.
+    const selfMs = now() - tStart;
+    const totalMs = options.forceMsOverride !== undefined ? selfMs + options.forceMsOverride : selfMs;
 
     return {
       frame: this.frameCounter,

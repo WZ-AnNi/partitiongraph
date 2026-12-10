@@ -245,6 +245,43 @@ separate run from the author's):
 | marching-squares | 4,096 cells | 0.035 | 0.019 | **1.82x** |
 | constraint-projection | 8 regions | 0.017 | 0.003 | **5.63x** |
 
+### CORRECTION (2026-12-10, third measurement): the 3-4x figure was inflated
+
+The update below quoted **3.05-3.40x**. That comparison was still unfair, and the honest
+number is smaller. The inline `stats.nodeForceMs` **includes collision resolution**
+(~104 ms of the ~206 ms force step at 20k nodes); the WASM measurement compared only
+`buildForceInput + kernel + applyForceResult`, i.e. it left collisions out of one side.
+
+Measured like for like at 20k nodes:
+
+| component | inline | WASM (grid) | ratio |
+|---|---:|---:|---:|
+| **repulsion only** | ~102 ms | **~78 ms** | **1.31x** |
+| + collision projection | ~206 ms | ~220 ms | **0.94x** |
+
+And at smaller sizes the repulsion win is larger (5k: 18.2 -> 11.2 ms = 1.63x;
+20k: 80.8 -> 38.9 ms = 2.08x with collisions excluded from both).
+
+So the grid kernel is a real improvement to **repulsion**, and it does nothing for
+collision projection — which is now the larger half of the force step for both paths.
+A whole-force-step comparison therefore lands at roughly parity, not at 3x.
+
+Two further bugs were found while establishing this:
+
+1. **`tickAsync` omitted `collisionMaxPasses`.** It called `applyCollisionsSpatial` with
+   only the padding, falling back to the function default of 24, while the inline path
+   uses the configured 10. The async path was doing 2.4x the collision work: 123-140 ms
+   per frame, 63% of everything it spent under the heading "forces".
+2. **`totalMs` underestimated frames that used a compute backend.** It measured only
+   `now() - tStart` inside `tick`, but on the async path the force step happens before
+   `tick` is entered and is passed in via `forceMsOverride`. Frames reported a total
+   SMALLER than their own force time, which made every prior async/inline comparison
+   meaningless.
+
+Both are fixed and the accounting now satisfies `total >= force + cluster + pipeline`.
+
+---
+
 ### UPDATE (2026-12-10, later the same day): the crossover has FLIPPED
 
 The table below (WASM 0.23x at 20k) was correct at the time but is now obsolete. Two
