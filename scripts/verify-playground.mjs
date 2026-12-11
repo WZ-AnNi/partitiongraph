@@ -45,6 +45,12 @@ let ok = false;
 let detail = "";
 try {
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle", timeout: 60000 });
+  // This script validates the synchronous engine path (validation details, GPU timing,
+  // compute backends, geometry-worker toggle). The decoupled render path is validated
+  // separately by tests/renderer-spiderweb/decoupled-render.test.ts. Turn decoupling off
+  // so the assertions below see the synchronous metrics they expect.
+  await page.uncheck("#decoupled");
+  await page.waitForTimeout(1500);
   // The sidebar metrics fill in only once a frame has rendered.
   await page.waitForFunction(
     () => {
@@ -252,6 +258,8 @@ try {
 
   // Same page with the WebGL2 fallback forced, to prove both backends render in situ.
   await page.goto(`http://127.0.0.1:${port}/?webgl2`, { waitUntil: "networkidle", timeout: 60000 });
+  await page.uncheck("#decoupled");
+  await page.waitForTimeout(1200);
   await page.waitForFunction(
     () => (document.querySelector("#metrics")?.textContent ?? "").includes("FPS"),
     { timeout: 60000 }

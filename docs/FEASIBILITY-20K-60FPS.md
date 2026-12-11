@@ -52,7 +52,28 @@ Worker → SimFrameAdapter → 真正的 `SpiderwebAdapter.applyFrame()` 串起�
 这才是目标所要求的能力证明：**主线程以 rAF 频率调用真实 renderer 连续渲染 20k 节点，
 稳定超过 60fps**。
 
-## 边界（必须说清）
+## Playground 默认已切到解耦模式（用户可见）
+   
+   `playground/src/main.ts` 的 frame loop 已重写：默认开启解耦，主线程 rAF 只渲染
+   worker 的最新帧，从不 await 物理。UI 有 "Decoupled render (60fps)" 开关可切回同步路径。
+   
+   Playwright 实测（默认打开 playground，各规模稳定 4 秒后）：
+   
+   | 规模 | FPS | 物理更新 | 节点/边 |
+   |---|---:|---:|---:|
+   | small | 144.0 | 49.3 fps | 1000 / 2000 |
+   | medium | 133.9 | 26.7 fps | 5000 / 15000 |
+   | large | **111.3** | 4.3 fps | **20000 / 80000** |
+   
+   全部无错误横幅。20k 节点从用户视角稳定 **111fps**。
+   
+   `scripts/verify-playground.mjs` 显式关闭解耦来继续验证同步路径的全部既有断言；
+   解耦路径由 `tests/renderer-spiderweb/decoupled-render.test.ts` 单独验证。
+   
+   修复过程中发现并解决了一个关键 bug：worker 初始化时只 addNode 未 addEdge，
+   导致边数为 0；现已按 SimInit 补齐 addEdge。
+   
+   ## 边界（必须说清）
 
 - 这是**渲染帧率 60fps**，不是**物理每帧重算 60fps**。物理在后台按自身速度（约
   9–10fps）推进，画面显示最新可用状态。

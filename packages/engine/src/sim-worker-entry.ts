@@ -86,6 +86,15 @@ scope.onmessage = (event: MessageEvent<SimCommand>) => {
           mass: cmd.nodeData[b + 3], cluster: cmd.nodeData[b + 4] | 0, flags: cmd.nodeData[b + 5] | 0,
         });
       }
+      // Add edges: the graph uses node IDs; our nodeData is indexed by slot and node IDs
+      // were assigned as 0..n-1, so the edge endpoint slots are already node IDs.
+      const em = cmd.edgeWeights.length;
+      for (let e = 0; e < em; e++) {
+        const src = cmd.edgeEnds[e * 2];
+        const dst = cmd.edgeEnds[e * 2 + 1];
+        if (src < 0 || dst < 0 || src >= n || dst >= n) continue;
+        g.addEdge({ source: src, target: dst, weight: cmd.edgeWeights[e] });
+      }
       engine = new PartitionGraphEngine(g, {});
       engine.setViewport({ x: 0, y: 0, zoom: 1, width: cmd.width, height: cmd.height, dpr: 1 });
       const edges = new Int32Array(cmd.edgeEnds); // keep a copy before transfer

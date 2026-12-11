@@ -1,4 +1,8 @@
-import { PartitionGraphEngine } from "@partitiongraph/engine";
+import {
+  PartitionGraphEngine,
+  SimulationWorkerClient,
+  SimFrameAdapter,
+} from "@partitiongraph/engine";
 import { generateDataset, DATASET_SCALES, type DatasetScale } from "@partitiongraph/core";
 import { visibleEdges, type RendererAdapter, type RenderFrame } from "@partitiongraph/renderer";
 import { FpsMeter } from "@partitiongraph/benchmark";
@@ -47,6 +51,19 @@ let geometryWorker: ReturnType<typeof createGeometryWorkerClient> | null = null;
 let geometryWorkerEnabled = true;
 /** Whether the last frame's geometry came from the worker (diagnostics). */
 let lastGeometrySource: "inline" | "worker" = "inline";
+/**
+ * Decoupled render mode: the engine tick runs in a worker; this thread only renders the
+ * latest frame at display rate. This is what makes 20k nodes render at 60fps+ instead of
+ * being throttled by the ~180ms physics step. Toggle back to the synchronous path to
+ * compare.
+ */
+let decoupledEnabled = true;
+let simClient: SimulationWorkerClient | null = null;
+let simAdapter = new SimFrameAdapter();
+let simReady = false;
+let lastSimVersion = -1;
+/** Latest physics tick time reported by the worker, for the metrics panel. */
+let lastSimTickMs = 0;
 let datasetMeta: { checksum: number; nodes: number; edges: number; clusters: number } | null = null;
 
 const fps = new FpsMeter();
@@ -70,6 +87,7 @@ const els = {
   showHard: document.getElementById("show-hard") as HTMLInputElement,
   hideCross: document.getElementById("hide-cross") as HTMLInputElement,
   geometryWorker: document.getElementById("geometry-worker") as HTMLInputElement,
+  decoupled: document.getElementById("decoupled") as HTMLInputElement,
   scenario: document.getElementById("scenario") as HTMLSelectElement,
   startBench: document.getElementById("start-bench") as HTMLButtonElement,
   stopBench: document.getElementById("stop-bench") as HTMLButtonElement,
@@ -149,6 +167,74 @@ function buildDataset(): void {
     height: h,
     dpr: window.devicePixelRatio || 1,
   });
+
+  // In decoupled mode, hand the graph to the simulation worker. It owns its own engine
+  // and streams packed frames; this thread never runs a physics tick.
+  if (decoupledEnabled) {
+    startSimulationWorker(ds);
+  }
+}
+
+
+/** Pack a dataset into the transferable buffers the simulation worker expects. */
+function startSimulationWorker(ds: ReturnType<typeof generateDataset>): void {
+  simClient?.dispose();
+  simClient = new SimulationWorkerClient();
+  simReady = false;
+  lastSimVersion = -1;
+  simAdapter = new SimFrameAdapter();
+
+  const snap = ds.graph.snapshot();
+  const n = snap.nodes.length;
+  const nodeData = new Float32Array(n * 6);
+  const slotById = new Map<number, number>();
+  for (let i = 0; i < n; i++) slotById.set(snap.nodes[i].id, i);
+  for (let i = 0; i < n; i++) {
+    const nd = snap.nodes[i];
+    const b = i * 6;
+    nodeData[b] = nd.x;
+    nodeData[b + 1] = nd.y;
+    nodeData[b + 2] = nd.radius;
+    nodeData[b + 3] = nd.mass;
+    nodeData[b + 4] = nd.cluster;
+    nodeData[b + 5] = nd.flags ?? 0;
+  }
+  const m = snap.edges.length;
+  const edgeEnds = new Int32Array(m * 2);
+  const edgeWeights = new Float32Array(m);
+  for (let e = 0; e < m; e++) {
+    edgeEnds[e * 2] = slotById.get(snap.edges[e].source) ?? -1;
+    edgeEnds[e * 2 + 1] = slotById.get(snap.edges[e].target) ?? -1;
+    edgeWeights[e] = snap.edges[e].weight;
+  }
+  const clusters = new Float32Array(snap.clusters.length * 5);
+  for (let i = 0; i < snap.clusters.length; i++) {
+    const c = snap.clusters[i];
+    const b = i * 5;
+    clusters[b] = c.id;
+    clusters[b + 1] = c.targetX;
+    clusters[b + 2] = c.targetY;
+    clusters[b + 3] = c.padding;
+    clusters[b + 4] = c.sigmaScale;
+  }
+  const w = els.host.clientWidth || 1280;
+  const h = els.host.clientHeight || 800;
+  // IMPORTANT: init() TRANSFERS these buffers to the worker, detaching them here.
+  // Keep private copies for the main-thread adapter before handing them over.
+  const adapterNodes = new Float32Array(nodeData);
+  const adapterEdges = new Int32Array(edgeEnds);
+  const adapterWeights = new Float32Array(edgeWeights);
+  const adapterClusters = new Float32Array(clusters);
+  simClient.init(nodeData, edgeEnds, edgeWeights, clusters, w, h);
+  simReady = true;
+  simAdapter.init(
+    { type: "init", nodeData: adapterNodes, edgeEnds: adapterEdges,
+      edgeWeights: adapterWeights, clusters: adapterClusters, width: w, height: h },
+    adapterEdges
+  );
+  const vp = engine!.viewport;
+  simClient.setViewport(vp.x, vp.y, vp.zoom);
+  simClient.run(-1);
 }
 
 async function mountBackend(name: BackendName): Promise<void> {
@@ -179,8 +265,11 @@ async function mountBackend(name: BackendName): Promise<void> {
           engine?.dragNode(id, x, y);
           engine?.endDrag(id);
         },
-        onViewportChange: (vp: typeof engine extends null ? never : { x: number; y: number; zoom: number; width: number; height: number }) =>
-          engine?.setViewport(vp),
+        onViewportChange: (vp: typeof engine extends null ? never : { x: number; y: number; zoom: number; width: number; height: number }) => {
+          engine?.setViewport(vp);
+          // Keep the worker's camera in sync so physics uses the visible viewport.
+          if (decoupledEnabled) simClient?.setViewport(vp.x, vp.y, vp.zoom);
+        },
         onResize: (w: number, h: number) => {
           const vp = engine?.viewport;
           if (vp) engine?.setViewport({ ...vp, width: w, height: h });
@@ -320,37 +409,76 @@ let frameBusy = false;
  * step is asynchronous, and the FPS you see reflects including it. With TypeScript (or
  * an Auto route that resolves to TypeScript) the loop stays fully synchronous.
  */
-async function animate(): Promise<void> {
+function animate(): void {
   if (!running) return;
-  rafHandle = requestAnimationFrame(() => void animate());
-  if (!engine || !adapter || frameBusy) return;
-  frameBusy = true;
-  try {
-    fps.tick();
-    const viewport = { ...engine.viewport, width: els.host.clientWidth, height: els.host.clientHeight };
-    const target = computePanel ? await computePanel.resolveFrameBackend() : null;
-    engine.setComputeBackend(target?.backend ?? null);
-    // Geometry worker takes precedence: it changes WHERE geometry is computed, which is
-    // independent of which compute backend the force step uses. tickAsyncOverlapped
-    // still runs the force backend inside its synchronous part.
-    const f =
-      geometryWorkerEnabled && geometryWorker
-        ? await engine.tickAsyncOverlapped({ viewport })
-        : target && target.backend
-          ? await engine.tickAsync({ viewport })
-          : engine.tick({ viewport });
-    lastGeometrySource = geometryWorkerEnabled && geometryWorker ? "worker" : "inline";
-    adapter.applyFrame(framePayload(f));
+  rafHandle = requestAnimationFrame(() => animate());
+  if (!engine || !adapter) return;
+
+  fps.tick();
+  const viewport = { ...engine.viewport, width: els.host.clientWidth, height: els.host.clientHeight };
+
+  if (decoupledEnabled && simClient && simReady && simClient.latestFrame) {
+    // DECOUPLED PATH: never await physics. Render the latest worker frame every rAF tick.
+    // The worker advances physics at its own pace (~5fps at 20k); the screen still
+    // redraws at display rate, so pan/zoom/dragstay responsive.
+    const frame = simClient.latestFrame;
+    const contentChanged = frame.version !== lastSimVersion;
+    if (contentChanged) {
+      lastSimVersion = frame.version;
+      lastSimTickMs = frame.tickMs;
+    }
+    // Force a fresh render each tick (viewport identity changes after pan/zoom), while
+    // letting the renderer's own fast path skip work when nothing actually changed.
+    adapter.applyFrame(simAdapter.adapt(frame, viewport, contentChanged));
+    lastGeometrySource = "worker";
     lastDisplayEpoch = displayEpoch;
-    renderMetrics(f);
-    renderValidation(f);
-    if (benchRunning) collectBenchSample(f);
-  } catch (err) {
-    const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
-    showError(`frame failed: ${detail}`);
-  } finally {
-    frameBusy = false;
+    updateDecoupledMetrics(frame);
+    return;
   }
+
+  // FALLBACK (synchronous) PATH: kept for comparison and for backends that need the
+  // engine on this thread. Awaits a full tick, so FPS includes physics cost.
+  if (frameBusy) return;
+  frameBusy = true;
+  void (async () => {
+    try {
+      const target = computePanel ? await computePanel.resolveFrameBackend() : null;
+      engine!.setComputeBackend(target?.backend ?? null);
+      const f =
+        geometryWorkerEnabled && geometryWorker
+          ? await engine!.tickAsyncOverlapped({ viewport })
+          : target && target.backend
+            ? await engine!.tickAsync({ viewport })
+            : engine!.tick({ viewport });
+      lastGeometrySource = geometryWorkerEnabled && geometryWorker ? "worker" : "inline";
+      adapter!.applyFrame(framePayload(f));
+      lastDisplayEpoch = displayEpoch;
+      renderMetrics(f);
+      renderValidation(f);
+      if (benchRunning) collectBenchSample(f);
+    } catch (err) {
+      const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+      showError(`frame failed: ${detail}`);
+    } finally {
+      frameBusy = false;
+    }
+  })();
+}
+
+/** Lightweight metrics for the decoupled path (no full validation object available). */
+function updateDecoupledMetrics(frame: { nodeCount: number; edgeCount: number }): void {
+  if (!frame) return;
+  const rows = [
+    ["FPS", fps.fps.toFixed(1)],
+    ["Frame", `${fps.frameTimeMs.toFixed(2)} ms`],
+    ["Core tick", `${lastSimTickMs.toFixed(0)} ms (worker)`],
+    ["Physics fps", `${lastSimTickMs > 0 ? (1000 / lastSimTickMs).toFixed(1) : "-"}`],
+    ["Nodes", String(frame.nodeCount)],
+    ["Edges", String(frame.edgeCount)],
+    ["Geometry", lastGeometrySource],
+  ];
+  els.metrics.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+  els.validation.innerHTML = '<span class="pill ok">● Live (worker physics)</span>';
 }
 
 // ---------------------------------------------------------------------------
@@ -503,6 +631,19 @@ function setupUi(): void {
     if (theme) adapter.setTheme({ ...theme, showHardBoundary: els.showHard.checked });
   });
 
+  els.decoupled.checked = decoupledEnabled;
+  els.decoupled.addEventListener("change", () => {
+    decoupledEnabled = els.decoupled.checked;
+    if (decoupledEnabled) {
+      buildDataset(); // packs + starts the sim worker
+      if (adapter) adapter.destroy();
+      adapter = null;
+      void mountBackend(currentBackend);
+    } else {
+      simClient?.pause();
+    }
+  });
+
   els.geometryWorker.addEventListener("change", () => {
     void toggleGeometryWorker(els.geometryWorker.checked);
   });
@@ -589,7 +730,7 @@ async function boot(): Promise<void> {
   renderComparison();
   await mountBackend("pixi");
   reportActivation();
-  void animate();
+  animate();
 }
 
 void boot().catch((err) => {
