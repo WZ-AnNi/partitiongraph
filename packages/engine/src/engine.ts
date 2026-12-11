@@ -10,17 +10,16 @@ import {
   type Viewport,
   type Viewport as Vp,
 } from "@partitiongraph/core";
+import { DEFAULT_FORCE_PARAMS, type ForceParams } from "@partitiongraph/layout";
 import {
   DEFAULT_CLUSTER_PARAMS,
-  DEFAULT_FORCE_PARAMS,
   stepClusterLayout,
   stepNodeForces,
   applyCollisionsSpatial,
   type ClusterLayoutParams,
   type ClusterMotion,
-  type ForceParams,
   type StepStats,
-} from "@partitiongraph/layout";
+} from "@partitiongraph/layout/internal";
 import { SpatialHash, ScratchSet } from "@partitiongraph/spatial";
 import { pointInRing } from "@partitiongraph/geometry";
 import type { ComputeBackend, ForceSimulationInput, ForceSimulationOutput } from "@partitiongraph/compute";

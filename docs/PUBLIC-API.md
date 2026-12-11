@@ -18,11 +18,11 @@ If a symbol is only consumed by another package or by a test, it belongs on `/in
 | engine | 34 | engine, worker clients, frame adapter |
 | compute | 77 | scheduler, backends, kernel I/O types |
 | renderer | 21 | adapter contract, theme, frame types |
-| layout | 12 | force params, cluster layout |
+| layout | 2 | force params only |
 | geometry | 41 | vector/polygon primitives other packages share |
 | constraint | 7 | envelope + separation contract for the pipeline |
 | shape | 2 | contour construction only |
-| spatial | 6 | spatial hash / quadtree |
+| spatial | 2 | spatial hash |
 | renderer-g6 | 7 | `createAdapter` + adapter |
 | renderer-sigma | 3 | `createAdapter` + adapter |
 | renderer-pixi | 2 | `createAdapter` + adapter |
@@ -40,9 +40,11 @@ consumers actually use. Everything else moved to `/internal`:
 | geometry | 135 | 41 | 94 |
 | shape | 23 | 2 | 21 |
 | constraint | 17 | 7 | 10 |
+| layout | 12 | 2 | 10 |
+| spatial | 6 | 2 | 4 |
 
-Total: **296 → 91 public symbols** across the packages widened so far (the four above plus
-the 10 untouched ones whose surfaces were already small).
+Total: **296 → 77 public symbols** after the first two passes. Still using `export *`
+(and therefore still to be narrowed): core (44), engine (34), compute (77).
 
 ## Consuming the internal surface
 

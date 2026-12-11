@@ -9,6 +9,14 @@ export default defineConfig({
   root: __dirname,
   resolve: {
     alias: {
+      // /internal aliases MUST come before the package root: Vite aliases are
+      // prefix replacements, so the root entry would otherwise swallow them.
+      "@partitiongraph/geometry/internal": resolve(__dirname, "../packages/geometry/src/internal.ts"),
+      "@partitiongraph/spatial/internal": resolve(__dirname, "../packages/spatial/src/internal.ts"),
+      "@partitiongraph/shape/internal": resolve(__dirname, "../packages/shape/src/internal.ts"),
+      "@partitiongraph/constraint/internal": resolve(__dirname, "../packages/constraint/src/internal.ts"),
+      "@partitiongraph/layout/internal": resolve(__dirname, "../packages/layout/src/internal.ts"),
+      "@partitiongraph/compute-webgpu/internal": resolve(__dirname, "../packages/compute-webgpu/src/internal.ts"),
       "@partitiongraph/core": resolve(__dirname, "../packages/core/src/index.ts"),
       "@partitiongraph/geometry": resolve(__dirname, "../packages/geometry/src/index.ts"),
       "@partitiongraph/spatial": resolve(__dirname, "../packages/spatial/src/index.ts"),
@@ -22,7 +30,6 @@ export default defineConfig({
       "@partitiongraph/renderer-g6": resolve(__dirname, "../packages/renderer-g6/src/index.ts"),
       "@partitiongraph/renderer-pixi": resolve(__dirname, "../packages/renderer-pixi/src/index.ts"),
       "@partitiongraph/spiderweb": resolve(__dirname, "../packages/renderer-spiderweb/src/index.ts"),
-      "@partitiongraph/layout": resolve(__dirname, "../packages/layout/src/index.ts"),
       "@partitiongraph/compute": resolve(__dirname, "../packages/compute/src/index.ts"),
       "@partitiongraph/compute-wasm": resolve(__dirname, "../crate/compute-wasm/src/index.ts"),
       "@partitiongraph/compute-webgpu": resolve(__dirname, "../packages/compute-webgpu/src/index.ts"),

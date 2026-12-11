@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Graph } from "@partitiongraph/core";
 import { generateDataset, DATASET_SCALES } from "@partitiongraph/core";
 import { PartitionGraphEngine } from "@partitiongraph/engine";
-import { applyCollisionsSpatial } from "@partitiongraph/layout";
+import { applyCollisionsSpatial } from "@partitiongraph/layout/internal";
 import { SpatialHash, ScratchSet } from "@partitiongraph/spatial";
 
 /**

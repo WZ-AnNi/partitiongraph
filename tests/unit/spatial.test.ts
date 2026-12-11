@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { BroadPhase, Quadtree, ScratchSet, SpatialHash } from "@partitiongraph/spatial";
+import { ScratchSet, SpatialHash } from "@partitiongraph/spatial"
+import { BroadPhase, Quadtree } from "@partitiongraph/spatial/internal";
 
 function rng(seed: number) {
   let s = seed >>> 0;

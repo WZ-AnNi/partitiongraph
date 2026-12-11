@@ -11,8 +11,8 @@ import {
 } from "@partitiongraph/geometry";
 import { marchingSquares, ScalarField } from "@partitiongraph/shape/internal";
 import { Graph, generateDataset, Rng, checksumFloats } from "@partitiongraph/core";
-import { applyCollisionsSpatial } from "@partitiongraph/layout";
-import { Quadtree } from "@partitiongraph/spatial";
+import { applyCollisionsSpatial } from "@partitiongraph/layout/internal";
+import { Quadtree } from "@partitiongraph/spatial/internal";
 import type { RegionGeometry } from "@partitiongraph/core";
 
 /**

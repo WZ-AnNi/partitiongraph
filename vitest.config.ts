@@ -13,11 +13,13 @@ export default defineConfig({
     alias: {
       "@partitiongraph/core": new URL("./packages/core/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/geometry": new URL("./packages/geometry/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/spatial/internal": new URL("./packages/spatial/src/internal.ts", import.meta.url).pathname,
       "@partitiongraph/spatial": new URL("./packages/spatial/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/shape/internal": new URL("./packages/shape/src/internal.ts", import.meta.url).pathname,
       "@partitiongraph/shape": new URL("./packages/shape/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/constraint/internal": new URL("./packages/constraint/src/internal.ts", import.meta.url).pathname,
       "@partitiongraph/constraint": new URL("./packages/constraint/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/layout/internal": new URL("./packages/layout/src/internal.ts", import.meta.url).pathname,
       "@partitiongraph/layout": new URL("./packages/layout/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/engine": new URL("./packages/engine/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/renderer": new URL("./packages/renderer/src/index.ts", import.meta.url).pathname,

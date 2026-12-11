@@ -19,7 +19,7 @@ import {
   type EnvelopeSite,
 } from "@partitiongraph/constraint";
 import { buildContour } from "@partitiongraph/shape";
-import { clusterRadius } from "@partitiongraph/layout";
+import { clusterRadius } from "@partitiongraph/layout/internal";
 
 /**
  * The region pipeline: cluster -> hard boundary -> visual contour -> validation.

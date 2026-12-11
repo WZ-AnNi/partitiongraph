@@ -1,14 +1,8 @@
 import { describe, expect, it } from "vitest";
-import {
-  DEFAULT_CLUSTER_PARAMS,
-  DEFAULT_FORCE_PARAMS,
-  applyCollisionsBruteForce,
-  applyCollisionsSpatial,
-  clusterRadius,
-  stepClusterLayout,
-  stepNodeForces,
-} from "@partitiongraph/layout";
-import { BroadPhase, ScratchSet, SpatialHash } from "@partitiongraph/spatial";
+import { DEFAULT_FORCE_PARAMS } from "@partitiongraph/layout"
+import { DEFAULT_CLUSTER_PARAMS, applyCollisionsBruteForce, applyCollisionsSpatial, clusterRadius, stepClusterLayout, stepNodeForces } from "@partitiongraph/layout/internal";
+import { ScratchSet, SpatialHash } from "@partitiongraph/spatial"
+import { BroadPhase } from "@partitiongraph/spatial/internal";
 import { Graph, generateDataset } from "@partitiongraph/core";
 
 /** Index adapter exposing the spatial-hash query API the force step expects. */

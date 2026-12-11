@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { generateDataset } from "@partitiongraph/core";
 import { PartitionGraphEngine } from "@partitiongraph/engine";
 import { WasmBackend } from "@partitiongraph/compute-wasm";
-import { applyCollisionsSpatial } from "@partitiongraph/layout";
+import { applyCollisionsSpatial } from "@partitiongraph/layout/internal";
 
 /**
  * The WASM force kernel must beat the inline spatially-indexed repulsion.
