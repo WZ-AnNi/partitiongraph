@@ -12,6 +12,9 @@ import type { RenderFrame } from "@partitiongraph/renderer";
 import { generateDataset } from "@partitiongraph/core";
 import type { SimFrame, SimInit } from "./sim-worker-protocol.js";
 
+/** Floats per node in the worker's packed frame (x, y, radius, cluster, flags). */
+const NODE_STRIDE = 5;
+
 export class SimFrameAdapter {
   private nodes: NodeView[] = [];
   private edges: EdgeView[] = [];
@@ -33,16 +36,18 @@ export class SimFrameAdapter {
 
   /** Turn the latest streamed frame into a RenderFrame (objects reused). */
   adapt(frame: SimFrame, viewport: Viewport, fullRedraw = false): RenderFrame {
+    // The worker packs 5 floats per node: x, y, radius, cluster, flags. This MUST match
+    // sim-worker-entry.ts packFrame; a mismatch here silently scrambles every coordinate.
     const nd = frame.nodeData;
     for (let i = 0; i < frame.nodeCount; i++) {
-      const b = i * 6;
+      const b = i * NODE_STRIDE;
       const node = this.nodes[i];
       (node as { x: number }).x = nd[b];
       (node as { y: number }).y = nd[b + 1];
     }
     const changed = frame.version !== this.lastVersion;
     this.lastVersion = frame.version;
-    if (changed) this.regions = unpackRegions(frame.contours, frame.hardBoundaries);
+    if (changed) this.regions = unpackRegions(frame.contours, frame.hardBoundaries, frame.version);
     for (let i = 0; i < this.clusters.length && i * 2 + 1 < frame.centroids.length; i++) {
       const c = this.clusters[i] as { centroidX: number; centroidY: number };
       c.centroidX = frame.centroids[i * 2];
@@ -61,36 +66,49 @@ export class SimFrameAdapter {
   }
 }
 
-function unpackRegions(contours: Float32Array, hard: Float32Array): RegionGeometry[] {
+function unpackRegions(contours: Float32Array, hard: Float32Array, version: number): RegionGeometry[] {
+  // Both streams use the same layout: [regionId, count, x0,y0, ...]. They are read in
+  // lockstep by region so ids stay paired; reading them in two independent passes
+  // produced thousands of phantom regions (the two streams have different byte lengths).
+  const visual = readRegions(contours);
+  const hardById = new Map<number, { x: number; y: number }[]>();
+  for (const r of readRegions(hard)) hardById.set(r.id, r.pts);
   const out: RegionGeometry[] = [];
-  for (const [src, isVisual] of [[contours, true], [hard, false]] as const) {
-    let o = 0;
-    let idx = 0;
-    while (o + 1 < src.length) {
-      const id = src[o++] | 0;
-      const count = src[o++] | 0;
-      const pts: { x: number; y: number }[] = new Array(count);
-      for (let k = 0; k < count; k++) pts[k] = { x: src[o++], y: src[o++] };
-      let g = out[idx];
-      if (!g) {
-        g = {
-          regionId: id,
-          hardBoundary: isVisual ? [] : pts,
-          visualContour: isVisual ? pts : [],
-          visualClamped: false,
-          bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 }, area: 0, perimeter: 0,
-          version: 0, valid: true, checkedAgainst: [],
-        };
-        out[idx] = g;
-      } else {
-        out[idx] = {
-          ...g,
-          hardBoundary: isVisual ? g.hardBoundary : pts,
-          visualContour: isVisual ? pts : g.visualContour,
-        };
-      }
-      idx++;
+  for (const v of visual) {
+    const pts = v.pts;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
     }
+    out.push({
+      regionId: v.id,
+      hardBoundary: hardById.get(v.id) ?? [],
+      visualContour: pts,
+      visualClamped: false,
+      bounds: { minX, minY, maxX, maxY },
+      area: 0,
+      perimeter: 0,
+      version,
+      valid: true,
+      checkedAgainst: [],
+    });
+  }
+  return out;
+}
+
+function readRegions(src: Float32Array): { id: number; pts: { x: number; y: number }[] }[] {
+  const out: { id: number; pts: { x: number; y: number }[] }[] = [];
+  let o = 0;
+  while (o + 1 < src.length) {
+    const id = src[o++] | 0;
+    const count = src[o++] | 0;
+    if (count <= 0 || o + count * 2 > src.length) break;
+    const pts: { x: number; y: number }[] = new Array(count);
+    for (let k = 0; k < count; k++) pts[k] = { x: src[o++], y: src[o++] };
+    out.push({ id, pts });
   }
   return out;
 }
