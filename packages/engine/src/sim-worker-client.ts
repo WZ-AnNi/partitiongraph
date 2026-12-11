@@ -58,6 +58,11 @@ export class SimulationWorkerClient {
     this.worker.postMessage({ type: "run", ticks } satisfies SimCommand);
   }
 
+  /** Push live layout settings to the worker (minimum spacing, isolation mode). */
+  updateOptions(options: { minimumSpacing?: number; isolationMode?: string }): void {
+    this.worker.postMessage({ type: "options", ...options } satisfies SimCommand);
+  }
+
   /** Forward a pointer drag to the worker's graph (decoupled mode). */
   beginDrag(nodeId: number): void {
     this.worker.postMessage({ type: "drag", phase: "begin", nodeId } satisfies SimCommand);

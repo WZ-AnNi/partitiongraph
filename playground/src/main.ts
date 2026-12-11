@@ -662,11 +662,17 @@ function setupUi(): void {
 
   els.spacing.addEventListener("input", () => {
     els.spacingOut.textContent = els.spacing.value;
-    engine?.setMinimumSpacing(Number(els.spacing.value));
+    const spacing = Number(els.spacing.value);
+    engine?.setMinimumSpacing(spacing);
+    // Decoupled mode runs physics in the worker: without forwarding, this slider only
+    // edits the unused main-thread copy and appears to do nothing.
+    if (decoupledEnabled) simClient?.updateOptions({ minimumSpacing: spacing });
   });
 
   els.isolation.addEventListener("change", () => {
-    engine?.setIsolationMode(els.isolation.value as "strict-envelope" | "strict-geometry");
+    const mode = els.isolation.value as "strict-envelope" | "strict-geometry";
+    engine?.setIsolationMode(mode);
+    if (decoupledEnabled) simClient?.updateOptions({ isolationMode: mode });
   });
 
   // The hard-boundary overlay is a theme flag; adapters read it when drawing

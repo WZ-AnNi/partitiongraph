@@ -116,6 +116,10 @@ scope.onmessage = (event: MessageEvent<SimCommand>) => {
       loop();
     } else if (cmd.type === "pause") {
       running = false;
+    } else if (cmd.type === "options") {
+      if (!engine) return;
+      if (cmd.minimumSpacing !== undefined) engine.setMinimumSpacing(cmd.minimumSpacing);
+      if (cmd.isolationMode !== undefined) engine.setIsolationMode(cmd.isolationMode as never);
     } else if (cmd.type === "drag") {
       if (!engine) return;
       if (cmd.phase === "begin") engine.beginDrag(cmd.nodeId);

@@ -53,7 +53,12 @@ export type SimCommand =
    * Drag forwarding. In decoupled mode the worker owns physics, so pointer-driven drags
    * must reach the worker's graph or the node never moves on screen.
    */
-  | { readonly type: "drag"; readonly phase: "begin" | "move" | "end"; readonly nodeId: number; readonly x?: number; readonly y?: number };
+  | { readonly type: "drag"; readonly phase: "begin" | "move" | "end"; readonly nodeId: number; readonly x?: number; readonly y?: number }
+  /**
+   * Live layout-settings update. The UI sliders (minimum spacing, isolation mode) must
+   * reach the worker, otherwise they only affect the unused main-thread engine copy.
+   */
+  | { readonly type: "options"; readonly minimumSpacing?: number; readonly isolationMode?: string };
 
 export type SimMessage =
   | { readonly type: "frame"; readonly frame: SimFrame }
