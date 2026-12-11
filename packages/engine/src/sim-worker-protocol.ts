@@ -28,13 +28,20 @@ export interface SimFrame {
 
 export interface SimInit {
   readonly type: "init";
-  readonly nodeData: Float32Array; // x,y,radius,mass,cluster,flags per node
-  readonly edgeEnds: Int32Array;   // source slot, target slot per edge
-  readonly edgeWeights: Float32Array;
-  /** Static cluster metadata: [id, targetX, targetY, padding, sigmaScale] per cluster. */
-  readonly clusters: Float32Array;
+  /**
+   * Deterministic dataset spec. The worker calls generateDataset(spec) itself, so the
+   * graph (nodes, edges, cluster members, target positions, physics params) is EXACTLY
+   * the same as the main thread's — no lossy hand-packing of individual fields.
+   */
+  readonly spec: Record<string, unknown>;
+  /** Engine options the worker must mirror (isolation mode, spacing, etc.). */
+  readonly options: Record<string, unknown>;
+  /** True initial viewport from the dataset bounds. */
+  readonly viewport: { x: number; y: number; zoom: number; width: number; height: number; dpr: number };
   readonly width: number;
   readonly height: number;
+  /** Physics-only ticks to run before the first frame is streamed. */
+  readonly warmupTicks?: number;
 }
 
 export type SimCommand =
@@ -45,5 +52,6 @@ export type SimCommand =
 
 export type SimMessage =
   | { readonly type: "frame"; readonly frame: SimFrame }
-  | { readonly type: "ready"; readonly edgeEnds: Int32Array }
+  | { readonly type: "ready" }
+  | { readonly type: "warmup"; readonly remaining: number }
   | { readonly type: "error"; readonly message: string };

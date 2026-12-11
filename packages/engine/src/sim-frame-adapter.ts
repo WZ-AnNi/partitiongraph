@@ -9,6 +9,7 @@
 
 import type { NodeView, EdgeView, ClusterState, RegionGeometry, Viewport } from "@partitiongraph/core";
 import type { RenderFrame } from "@partitiongraph/renderer";
+import { generateDataset } from "@partitiongraph/core";
 import type { SimFrame, SimInit } from "./sim-worker-protocol.js";
 
 export class SimFrameAdapter {
@@ -20,42 +21,14 @@ export class SimFrameAdapter {
   private lastVersion = -1;
 
   /** Call once with the static topology from the worker `ready` message. */
-  init(init: SimInit, edgeEnds: Int32Array): void {
-    const n = init.nodeData.length / 6;
-    this.nodes = new Array(n);
-    for (let i = 0; i < n; i++) {
-      const b = i * 6;
-      this.nodes[i] = {
-        id: i,
-        x: init.nodeData[b],
-        y: init.nodeData[b + 1],
-        radius: init.nodeData[b + 2],
-        mass: init.nodeData[b + 3],
-        cluster: init.nodeData[b + 4] | 0,
-        flags: init.nodeData[b + 5] | 0,
-      };
-    }
-    const m = init.edgeWeights.length;
-    this.edges = new Array(m);
-    for (let e = 0; e < m; e++) {
-      this.edges[e] = { id: e, source: edgeEnds[e * 2], target: edgeEnds[e * 2 + 1], weight: init.edgeWeights[e] };
-    }
-    const cc = init.clusters;
-    const cn = cc.length / 5;
-    this.clusters = new Array(cn);
-    for (let i = 0; i < cn; i++) {
-      const b = i * 5;
-      const id = cc[b] | 0;
-      this.clusters[i] = {
-        id, label: String(id), members: [],
-        targetX: cc[b + 1], targetY: cc[b + 2],
-        attraction: 1, repulsion: 1,
-        padding: cc[b + 3], sigmaScale: cc[b + 4],
-        centroidX: 0, centroidY: 0,
-        bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
-        version: 0,
-      };
-    }
+  init(init: SimInit): void {
+    // Same deterministic spec as the worker → identical topology. No hand-packing means
+    // cluster.members, physics params and region metadata all survive.
+    const ds = generateDataset(init.spec as never);
+    const snap = ds.graph.snapshot();
+    this.nodes = snap.nodes.map((nd) => ({ ...nd }));
+    this.edges = snap.edges.map((e) => ({ ...e }));
+    this.clusters = snap.clusters.map((c) => ({ ...c, members: [...c.members] }));
   }
 
   /** Turn the latest streamed frame into a RenderFrame (objects reused). */

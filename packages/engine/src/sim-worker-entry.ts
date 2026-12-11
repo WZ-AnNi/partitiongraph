@@ -3,7 +3,7 @@
  * Browser Worker entry (uses `self.onmessage`).
  */
 
-import { Graph } from "@partitiongraph/core";
+import { generateDataset } from "@partitiongraph/core";
 import { PartitionGraphEngine } from "./engine.js";
 import type { SimCommand, SimFrame, SimMessage } from "./sim-worker-protocol.js";
 
@@ -12,6 +12,9 @@ let running = false;
 let view = { x: 0, y: 0, zoom: 1 };
 let pendingTicks = 0;
 let loopStarted = false;
+/** Physics-only ticks to run before streaming frames (layout convergence). */
+let warmupTicks = 0;
+const WARMUP_BATCH = 2;
 
 const scope = self as unknown as { postMessage(m: SimMessage, t?: Transferable[]): void; onmessage: ((e: MessageEvent<SimCommand>) => void) | null };
 
@@ -60,10 +63,26 @@ function loop(): void {
   if (running && pendingTicks !== 0) {
     try {
       const t0 = performance.now();
+      // Warm-up: run physics-only ticks first so the layout settles before the first
+      // frame is streamed. Without this the user sees the raw generator grid for many
+      // seconds (physics runs at only a few fps at 20k), which looks broken.
+      if (warmupTicks > 0) {
+        const batch = Math.min(warmupTicks, WARMUP_BATCH);
+        for (let i = 0; i < batch; i++) engine.tick({ viewport: { ...engine.viewport, ...view } });
+        warmupTicks -= batch;
+        scope.postMessage({ type: "warmup", remaining: warmupTicks });
+        if (warmupTicks === 0) {
+          const f = packFrame(performance.now() - t0);
+          scope.postMessage({ type: "frame", frame: f }, [f.nodeData.buffer, f.contours.buffer, f.hardBoundaries.buffer, f.centroids.buffer]);
+        }
+        setTimeout(loop, 0);
+        return;
+      }
       engine.tick({ viewport: { ...engine.viewport, ...view } });
-      const ms = performance.now() - t0;
+      const physMs = performance.now() - t0;
       if (pendingTicks > 0) pendingTicks--;
-      const frame = packFrame(ms);
+      const base = packFrame(physMs);
+      const frame = base;
       scope.postMessage({ type: "frame", frame }, [frame.nodeData.buffer, frame.contours.buffer, frame.hardBoundaries.buffer, frame.centroids.buffer]);
     } catch (err) {
       scope.postMessage({ type: "error", message: "tick: " + (err instanceof Error ? err.stack : String(err)) });
@@ -77,28 +96,16 @@ scope.onmessage = (event: MessageEvent<SimCommand>) => {
   const cmd = event.data;
   try {
     if (cmd.type === "init") {
-      const g = new Graph();
-      const n = cmd.nodeData.length / 6;
-      for (let i = 0; i < n; i++) {
-        const b = i * 6;
-        g.addNode({
-          x: cmd.nodeData[b], y: cmd.nodeData[b + 1], radius: cmd.nodeData[b + 2],
-          mass: cmd.nodeData[b + 3], cluster: cmd.nodeData[b + 4] | 0, flags: cmd.nodeData[b + 5] | 0,
-        });
-      }
-      // Add edges: the graph uses node IDs; our nodeData is indexed by slot and node IDs
-      // were assigned as 0..n-1, so the edge endpoint slots are already node IDs.
-      const em = cmd.edgeWeights.length;
-      for (let e = 0; e < em; e++) {
-        const src = cmd.edgeEnds[e * 2];
-        const dst = cmd.edgeEnds[e * 2 + 1];
-        if (src < 0 || dst < 0 || src >= n || dst >= n) continue;
-        g.addEdge({ source: src, target: dst, weight: cmd.edgeWeights[e] });
-      }
-      engine = new PartitionGraphEngine(g, {});
-      engine.setViewport({ x: 0, y: 0, zoom: 1, width: cmd.width, height: cmd.height, dpr: 1 });
-      const edges = new Int32Array(cmd.edgeEnds); // keep a copy before transfer
-      scope.postMessage({ type: "ready", edgeEnds: edges }, [edges.buffer]);
+      // Rebuild the EXACT same graph on the worker via the deterministic generator.
+      // Hand-packing individual fields previously lost cluster.members and physics
+      // params, which made the simulation diverge into a cross shape with no contours.
+      const ds = generateDataset(cmd.spec as never);
+      engine = new PartitionGraphEngine(ds.graph, cmd.options as never);
+      engine.setViewport({ ...cmd.viewport, width: cmd.width, height: cmd.height });
+      view = { x: cmd.viewport.x, y: cmd.viewport.y, zoom: cmd.viewport.zoom };
+      warmupTicks = cmd.warmupTicks ?? 0;
+      scope.postMessage({ type: "ready" });
+      loop();
     } else if (cmd.type === "viewport") {
       view = { x: cmd.x, y: cmd.y, zoom: cmd.zoom };
     } else if (cmd.type === "run") {

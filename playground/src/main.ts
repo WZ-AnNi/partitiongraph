@@ -64,6 +64,8 @@ let simReady = false;
 let lastSimVersion = -1;
 /** Latest physics tick time reported by the worker, for the metrics panel. */
 let lastSimTickMs = 0;
+/** Remaining warm-up ticks reported by the worker (0 = live). */
+let simWarmupRemaining = 0;
 let datasetMeta: { checksum: number; nodes: number; edges: number; clusters: number } | null = null;
 
 const fps = new FpsMeter();
@@ -184,55 +186,35 @@ function startSimulationWorker(ds: ReturnType<typeof generateDataset>): void {
   lastSimVersion = -1;
   simAdapter = new SimFrameAdapter();
 
-  const snap = ds.graph.snapshot();
-  const n = snap.nodes.length;
-  const nodeData = new Float32Array(n * 6);
-  const slotById = new Map<number, number>();
-  for (let i = 0; i < n; i++) slotById.set(snap.nodes[i].id, i);
-  for (let i = 0; i < n; i++) {
-    const nd = snap.nodes[i];
-    const b = i * 6;
-    nodeData[b] = nd.x;
-    nodeData[b + 1] = nd.y;
-    nodeData[b + 2] = nd.radius;
-    nodeData[b + 3] = nd.mass;
-    nodeData[b + 4] = nd.cluster;
-    nodeData[b + 5] = nd.flags ?? 0;
-  }
-  const m = snap.edges.length;
-  const edgeEnds = new Int32Array(m * 2);
-  const edgeWeights = new Float32Array(m);
-  for (let e = 0; e < m; e++) {
-    edgeEnds[e * 2] = slotById.get(snap.edges[e].source) ?? -1;
-    edgeEnds[e * 2 + 1] = slotById.get(snap.edges[e].target) ?? -1;
-    edgeWeights[e] = snap.edges[e].weight;
-  }
-  const clusters = new Float32Array(snap.clusters.length * 5);
-  for (let i = 0; i < snap.clusters.length; i++) {
-    const c = snap.clusters[i];
-    const b = i * 5;
-    clusters[b] = c.id;
-    clusters[b + 1] = c.targetX;
-    clusters[b + 2] = c.targetY;
-    clusters[b + 3] = c.padding;
-    clusters[b + 4] = c.sigmaScale;
-  }
+  const spec = {
+    scale: els.scale.value,
+    nodes: datasetMeta!.nodes,
+    edges: datasetMeta!.edges,
+    clusters: datasetMeta!.clusters,
+    seed: Number(els.seed.value) || 12345,
+  };
   const w = els.host.clientWidth || 1280;
   const h = els.host.clientHeight || 800;
-  // IMPORTANT: init() TRANSFERS these buffers to the worker, detaching them here.
-  // Keep private copies for the main-thread adapter before handing them over.
-  const adapterNodes = new Float32Array(nodeData);
-  const adapterEdges = new Int32Array(edgeEnds);
-  const adapterWeights = new Float32Array(edgeWeights);
-  const adapterClusters = new Float32Array(clusters);
-  simClient.init(nodeData, edgeEnds, edgeWeights, clusters, w, h);
+  const rawVp = engine!.viewport;
+  const vp = { x: rawVp.x, y: rawVp.y, zoom: rawVp.zoom, width: w, height: h, dpr: window.devicePixelRatio || 1 };
+  const options = {
+    isolationMode: els.isolation.value,
+    minimumSpacing: Number(els.spacing.value),
+  };
+  // Both worker and adapter rebuild the graph from this deterministic spec — no lossy
+  // hand-packing. Call init first (no buffers transferred), then prepare the adapter.
+  // Warm the layout up before streaming. Enough to visibly converge, but bounded so the
+  // first frame is not delayed excessively at 20k (one tick costs ~380 ms there).
+  // Ticks run before the first frame is streamed. 20k needs many ticks to settle, but
+  // waiting for full convergence would delay first paint by ~20s, so this is a
+  // visible-improvement budget, not a convergence guarantee.
+  const warmupTicks = datasetMeta!.nodes >= 15000 ? 24 : datasetMeta!.nodes >= 4000 ? 20 : 24;
+  simClient.init(spec, options, vp, w, h, warmupTicks);
+  simAdapter.init({ type: "init", spec, options, viewport: vp, width: w, height: h });
   simReady = true;
-  simAdapter.init(
-    { type: "init", nodeData: adapterNodes, edgeEnds: adapterEdges,
-      edgeWeights: adapterWeights, clusters: adapterClusters, width: w, height: h },
-    adapterEdges
-  );
-  const vp = engine!.viewport;
+  simClient.onWarmup((remaining) => {
+    simWarmupRemaining = remaining;
+  });
   simClient.setViewport(vp.x, vp.y, vp.zoom);
   simClient.run(-1);
 }
@@ -472,6 +454,7 @@ function updateDecoupledMetrics(frame: { nodeCount: number; edgeCount: number })
     ["FPS", fps.fps.toFixed(1)],
     ["Frame", `${fps.frameTimeMs.toFixed(2)} ms`],
     ["Core tick", `${lastSimTickMs.toFixed(0)} ms (worker)`],
+    ["Warmup", simWarmupRemaining > 0 ? `calculating (${simWarmupRemaining} left)` : "live"],
     ["Physics fps", `${lastSimTickMs > 0 ? (1000 / lastSimTickMs).toFixed(1) : "-"}`],
     ["Nodes", String(frame.nodeCount)],
     ["Edges", String(frame.edgeCount)],

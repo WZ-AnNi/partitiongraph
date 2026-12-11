@@ -12,11 +12,17 @@ export class SimulationWorkerClient {
   private latest: SimFrame | null = null;
   private frameNo = 0;
   private onFrameCb: ((frame: SimFrame) => void) | null = null;
+  private onWarmupCb: ((remaining: number) => void) | null = null;
+  private warmupRemaining = 0;
 
   constructor() {
     this.worker = new Worker(new URL("./sim-worker-entry.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = (event: MessageEvent<SimMessage>) => {
       const msg = event.data;
+      if (msg.type === "warmup") {
+        this.warmupRemaining = msg.remaining;
+        this.onWarmupCb?.(msg.remaining);
+      }
       if (msg.type === "frame") {
         this.latest = msg.frame;
         this.frameNo++;
@@ -29,10 +35,19 @@ export class SimulationWorkerClient {
   get latestFrame(): SimFrame | null { return this.latest; }
 
   onFrame(cb: (frame: SimFrame) => void): void { this.onFrameCb = cb; }
+  onWarmup(cb: (remaining: number) => void): void { this.onWarmupCb = cb; }
+  get warmingUp(): boolean { return this.warmupRemaining > 0; }
 
-  init(nodeData: Float32Array, edgeEnds: Int32Array, edgeWeights: Float32Array, clusters: Float32Array, width: number, height: number): void {
-    const cmd: SimCommand = { type: "init", nodeData, edgeEnds, edgeWeights, clusters, width, height };
-    this.worker.postMessage(cmd, [nodeData.buffer, edgeEnds.buffer, edgeWeights.buffer]);
+  init(
+    spec: Record<string, unknown>,
+    options: Record<string, unknown>,
+    viewport: { x: number; y: number; zoom: number; width: number; height: number; dpr: number },
+    width: number,
+    height: number,
+    warmupTicks?: number
+  ): void {
+    const cmd: SimCommand = { type: "init", spec, options, viewport, width, height, warmupTicks };
+    this.worker.postMessage(cmd);
   }
 
   setViewport(x: number, y: number, zoom: number): void {
