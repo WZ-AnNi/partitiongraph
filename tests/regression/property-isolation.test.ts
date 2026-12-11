@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { validateRings, buildEnvelopes } from "@partitiongraph/constraint";
+import { buildEnvelopes } from "@partitiongraph/constraint"
+import { validateRings } from "@partitiongraph/constraint/internal";
 import {
   convexHull,
   offsetRingVerified,

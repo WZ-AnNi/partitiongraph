@@ -1,17 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  ScalarField,
-  buildBubbleField,
-  marchingSquares,
-  smoothCatmullRom,
-  smoothBSpline,
-  adaptiveResample,
-  clampContourToBoundary,
-  simplifyRing,
-  buildContour,
-  evaluateBubbleFieldAt,
-  ringArea,
-} from "@partitiongraph/shape";
+import { buildContour } from "@partitiongraph/shape"
+import { ScalarField, buildBubbleField, marchingSquares, smoothCatmullRom, smoothBSpline, adaptiveResample, clampContourToBoundary, simplifyRing, evaluateBubbleFieldAt, ringArea } from "@partitiongraph/shape/internal";
 import { findSelfIntersections, pointInPolygon, rectangle, type Ring } from "@partitiongraph/geometry";
 import type { ClusterState, NodeView, Vec2 } from "@partitiongraph/core";
 

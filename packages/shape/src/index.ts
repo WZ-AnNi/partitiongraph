@@ -1,5 +1,9 @@
-export * from "./scalar-field.js";
-export * from "./bubble-field.js";
-export * from "./marching-squares.js";
-export * from "./smoothing.js";
-export * from "./contour.js";
+/**
+ * Public API of @partitiongraph/shape.
+ *
+ * The only shape entry other packages consume is contour construction; the rest of the
+ * package is Field/Marching-Squares machinery available via `./internal`.
+ */
+
+export { buildContour } from "./contour.js";
+export type { ContourRequest, ContourPipelineResult } from "./contour.js";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { validateRings, solveSeparation, buildEnvelopes } from "@partitiongraph/constraint";
+import { solveSeparation, buildEnvelopes } from "@partitiongraph/constraint"
+import { validateRings } from "@partitiongraph/constraint/internal";
 import {
   findSelfIntersections,
   rectangle,
@@ -8,7 +9,7 @@ import {
   type Ring,
   type Vec2,
 } from "@partitiongraph/geometry";
-import { marchingSquares, ScalarField } from "@partitiongraph/shape";
+import { marchingSquares, ScalarField } from "@partitiongraph/shape/internal";
 import { Graph, generateDataset, Rng, checksumFloats } from "@partitiongraph/core";
 import { applyCollisionsSpatial } from "@partitiongraph/layout";
 import { Quadtree } from "@partitiongraph/spatial";

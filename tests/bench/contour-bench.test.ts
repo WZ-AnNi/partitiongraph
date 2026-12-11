@@ -1,7 +1,8 @@
 import { describe, it } from "vitest";
 import { generateDataset, DATASET_SCALES } from "@partitiongraph/core";
 import { PartitionGraphEngine } from "@partitiongraph/engine";
-import { buildBubbleField, marchingSquares, adaptiveResample } from "@partitiongraph/shape";
+import {  } from "@partitiongraph/shape"
+import { buildBubbleField, marchingSquares, adaptiveResample } from "@partitiongraph/shape/internal";
 
 /** Split contour (94ms) into field build / marching squares / resample. */
 function med(a: number[]) { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; }

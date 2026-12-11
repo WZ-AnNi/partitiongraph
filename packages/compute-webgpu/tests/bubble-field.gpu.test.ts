@@ -91,7 +91,7 @@ async function buildPageBundle(): Promise<string> {
   await mkdir(bundleDir, { recursive: true });
   const entry = resolve(bundleDir, "entry.ts");
   const entrySource = [
-    'export { WebGpuBackend, BUBBLE_FIELD_WGSL } from "@partitiongraph/compute-webgpu";',
+    'export { WebGpuBackend } from "@partitiongraph/compute-webgpu"; export { BUBBLE_FIELD_WGSL } from "@partitiongraph/compute-webgpu/internal";',
     'export { TypeScriptBackend, makeFixtures, detectEnvironment } from "@partitiongraph/compute";',
     "",
   ].join("\n");

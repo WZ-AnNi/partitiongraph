@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { packPositions, packVelocities, packMisc, packClusters, buildCsr, unpackForceResult, packForceParams, allocForceOut, unpackForceOut } from "@partitiongraph/compute-webgpu";
+import { packPositions, packVelocities, packMisc, packClusters, buildCsr, unpackForceResult, packForceParams, allocForceOut, unpackForceOut } from "@partitiongraph/compute-webgpu/internal";
 import { makeFixtures } from "@partitiongraph/compute";
 
 /**

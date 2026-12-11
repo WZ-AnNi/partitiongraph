@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildEnvelopes,
-  solveSeparation,
-  validateRegions,
-  validateRings,
-} from "@partitiongraph/constraint";
+import { buildEnvelopes, solveSeparation, validateRegions } from "@partitiongraph/constraint"
+import { validateRings } from "@partitiongraph/constraint/internal";
 import {
   insetPowerCell,
   offsetRingVerified,
