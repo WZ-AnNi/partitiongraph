@@ -260,15 +260,23 @@ export class SceneBuilder {
     }
     this.hardBoundaryPacked = packRGBA(parseColor(theme.hardBoundaryColor));
     const scale = Math.max(1e-6, zoom);
-    const strokeHalf = strokeHalfWidthPx / scale;
+    const strokeHalf = SceneBuilder.worldStrokeHalf(
+      strokeHalfWidthPx,
+      scale,
+      SceneBuilder.typicalRegionExtent(regions)
+    );
     let fillVerts = 0;
     let strokeCount = 0;
     let hardCount = 0;
+    // strokeHalf === 0 means "outlines are sub-pixel at this zoom" — draw none of them.
+    const drawOutlines = strokeHalf > 0;
     for (const r of regions) {
       const cached = this.cachedRegion(r);
       fillVerts += cached.tris.length / 2;
-      strokeCount += r.visualContour.length;
-      if (showHardBoundary && r.hardBoundary.length >= 3) hardCount += r.hardBoundary.length;
+      if (drawOutlines) {
+        strokeCount += r.visualContour.length;
+        if (showHardBoundary && r.hardBoundary.length >= 3) hardCount += r.hardBoundary.length;
+      }
     }
     this.fillXy = growF32(this.fillXy, fillVerts * 2);
     this.fillColor = growU32(this.fillColor, fillVerts);
@@ -305,11 +313,12 @@ export class SceneBuilder {
         fv++;
       }
 
-      const c = r.visualContour;
-      for (let i = 0; i < c.length; i++) {
-        const a = c[i];
-        const b = c[i + 1 === c.length ? 0 : i + 1];
-        this.strokeSeg[si * 5] = a.x;
+      if (drawOutlines) {
+        const c = r.visualContour;
+        for (let i = 0; i < c.length; i++) {
+          const a = c[i];
+          const b = c[i + 1 === c.length ? 0 : i + 1];
+          this.strokeSeg[si * 5] = a.x;
         this.strokeSeg[si * 5 + 1] = a.y;
         this.strokeSeg[si * 5 + 2] = b.x;
         this.strokeSeg[si * 5 + 3] = b.y;
@@ -327,8 +336,9 @@ export class SceneBuilder {
         this.strokeInstance[base + 4] = this.strokeSeg[si * 5 + 4];
         this.strokeInstanceU32[base + 5] = strokePacked;
         this.strokeInstance[base + 6] = 0;
-        this.strokeInstance[base + 7] = 0;
-        si++;
+          this.strokeInstance[base + 7] = 0;
+          si++;
+        }
       }
 
       if (showHardBoundary && r.hardBoundary.length >= 3) {
@@ -405,12 +415,20 @@ export class SceneBuilder {
       const cached = this.regionCache.get(r.regionId);
       if (!cached || cached.version !== r.version) return null;
     }
-    const strokeHalf = strokeHalfWidthPx / Math.max(1e-6, zoom);
+    // Cap the world half-width so a far-out view cannot inflate outlines into a blob.
+    const strokeHalf = SceneBuilder.worldStrokeHalf(
+      strokeHalfWidthPx,
+      zoom,
+      SceneBuilder.typicalRegionExtent(regions)
+    );
     let strokeCount = 0;
     let hardCount = 0;
-    for (let ri = 0; ri < regions.length; ri++) {
-      strokeCount += regions[ri].visualContour.length;
-      if (showHardBoundary && regions[ri].hardBoundary.length >= 3) hardCount += regions[ri].hardBoundary.length;
+    const drawOutlines = strokeHalf > 0;
+    if (drawOutlines) {
+      for (let ri = 0; ri < regions.length; ri++) {
+        strokeCount += regions[ri].visualContour.length;
+        if (showHardBoundary && regions[ri].hardBoundary.length >= 3) hardCount += regions[ri].hardBoundary.length;
+      }
     }
     this.strokeSeg = growF32(this.strokeSeg, strokeCount * 5);
     this.strokeColor = growU32(this.strokeColor, strokeCount);
@@ -418,7 +436,7 @@ export class SceneBuilder {
     this.hardColor = growU32(this.hardColor, hardCount);
     let si = 0;
     let hi = 0;
-    for (let ri = 0; ri < regions.length; ri++) {
+    for (let ri = 0; drawOutlines && ri < regions.length; ri++) {
       const r = regions[ri];
       const strokePacked = this.regionStrokePacked[ri] ?? 0;
       const c = r.visualContour;
@@ -470,6 +488,54 @@ export class SceneBuilder {
     this.out.strokeRevision = ++this.strokeRevision;
     this.out.revision = ++this.revision;
     return this.out;
+  }
+
+  /**
+   * World-space half-width for a screen-space stroke.
+   *
+   * A stroke is authored in screen pixels, so its world half-width is px / zoom. At very
+   * small zoom that grows without bound — at zoom 0.02 a 0.9px stroke becomes 45 world
+   * units, wider than a whole region, and the outlines merge into a solid blob.
+   * Clamping keeps the stroke visually thin when zoomed far out.
+   */
+  /**
+   * World-space half-width of a screen-space stroke.
+   *
+   * A stroke is authored in screen pixels, so its world half-width is px / zoom. That is
+   * correct while zoomed in, but as zoom approaches zero the value grows without bound:
+   * at zoom 0.02 a 0.9px stroke becomes 45 world units — wider than an entire region —
+   * and neighbouring outlines merge into a solid blob. Other backends (Pixi, Sigma) draw
+   * outlines in screen space so they simply become sub-pixel and vanish.
+   *
+   * Returning 0 means "skip this outline", which reproduces that behaviour: when the
+   * stroke would be more than a small fraction of a region, it is not drawn at all.
+   */
+  private static worldStrokeHalf(pxHalfWidth: number, zoom: number, regionExtent: number): number {
+    const world = pxHalfWidth / Math.max(1e-6, zoom);
+    // Skip the outline when one region spans fewer than ~4 screen pixels: at that scale
+    // the outlines of neighbouring regions would overlap and merge into a solid mass.
+    // Screen extent of a typical region = regionExtent * zoom.
+    // Below ~40 screen pixels a region is too small for its outline to read as a shape;
+    // hundreds of them overlap into a solid mass. Pixi/Sigma avoid this because their
+    // outlines are screen-space hairlines that simply disappear; skipping the draw here
+    // is the equivalent behaviour.
+    const screenExtent = regionExtent * zoom;
+    if (screenExtent < 40) return 0;
+    return world;
+  }
+
+  /** Median-ish region extent, used to detect an absurdly wide stroke. */
+  private static typicalRegionExtent(regions: readonly RegionGeometry[]): number {
+    let extentSum = 0;
+    let count = 0;
+    for (const r of regions) {
+      const w = r.bounds.maxX - r.bounds.minX;
+      const h = r.bounds.maxY - r.bounds.minY;
+      const e = Math.max(w, h);
+      if (e > 0 && Number.isFinite(e)) { extentSum += e; count++; }
+    }
+    if (count === 0) return Infinity;
+    return extentSum / count;
   }
 
   private cachedRegion(r: RegionGeometry): CachedRegion {

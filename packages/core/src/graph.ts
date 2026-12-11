@@ -760,6 +760,20 @@ export class Graph {
     return this._version;
   }
 
+  /**
+   * Invalidate version-keyed caches after positions were written directly through
+   * {@link xArray}/{@link yArray}.
+   *
+   * Those accessors exist for hot loops that cannot pay per-node setter overhead, but
+   * writing through them bypasses the automatic version bump. Engine.getSnapshot() and
+   * the renderers key their caches off `version`, so an unbumped write leaves every
+   * consumer looking at stale coordinates — which is exactly what broke hit testing when
+   * the decoupled path mirrored worker positions into the graph.
+   */
+  markPositionsChanged(): void {
+    this._version++;
+  }
+
   /** Immutable snapshot for renderers. Allocates; cache it when hot. */
   snapshot(): GraphSnapshot {
     const nodes: NodeView[] = new Array(this.nodeCount);

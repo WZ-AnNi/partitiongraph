@@ -412,6 +412,10 @@ function animate(): void {
     // Force a fresh render each tick (viewport identity changes after pan/zoom), while
     // letting the renderer's own fast path skip work when nothing actually changed.
     adapter.applyFrame(simAdapter.adapt(frame, viewport, contentChanged));
+    // Keep the main-thread graph in sync with what is on screen. Hit testing happens in
+    // the renderer against the adapter's nodes, but drag/selection callbacks address the
+    // main-thread engine — without this they target stale initial positions.
+    syncEnginePositions();
     lastGeometrySource = "worker";
     lastDisplayEpoch = displayEpoch;
     updateDecoupledMetrics(frame);
@@ -445,6 +449,28 @@ function animate(): void {
       frameBusy = false;
     }
   })();
+}
+
+/**
+ * Copy the adapter's current node positions back into the main-thread graph.
+ * The worker owns physics in decoupled mode, but drag/selection callbacks still address
+ * the local engine, so its coordinates must match what is rendered.
+ */
+let syncScratch: Float32Array | null = null;
+function syncEnginePositions(): void {
+  if (!engine) return;
+  const n = engine.graph.nodeCount;
+  if (!syncScratch || syncScratch.length < n * 2) syncScratch = new Float32Array(n * 2);
+  simAdapter.positions(syncScratch);
+  const xs = engine.graph.xArray();
+  const ys = engine.graph.yArray();
+  for (let i = 0; i < n; i++) {
+    xs[i] = syncScratch[i * 2];
+    ys[i] = syncScratch[i * 2 + 1];
+  }
+  // Writing through the raw arrays bypasses the graph's version bump, so the cached
+  // snapshot (and every version-keyed consumer) would keep serving stale coordinates.
+  engine.graph.markPositionsChanged();
 }
 
 /** Lightweight metrics for the decoupled path (no full validation object available). */
@@ -612,6 +638,9 @@ function setupUi(): void {
     if (!adapter) return;
     const theme = adapter.getTheme?.() ?? null;
     if (theme) adapter.setTheme({ ...theme, showHardBoundary: els.showHard.checked });
+    // In decoupled mode the frame loop supplies the dirty flags, so a theme-only change
+    // would otherwise never invalidate the region cache.
+    simAdapter.markRegionsDirty();
   });
 
   els.decoupled.checked = decoupledEnabled;

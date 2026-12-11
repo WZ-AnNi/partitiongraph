@@ -45,7 +45,9 @@ describe("spiderweb scene builder", () => {
   it("packs nodes, edges and region primitives into flat arrays", () => {
     const nodes = [node(0, 0, 0), node(1, 10, 0)];
     const edges: EdgeView[] = [{ id: 0, source: 1, target: 0, weight: 1 }];
-    const regions = [squareRegion(0, 1, 5)];
+    // Large enough on screen that the outline LOD keeps the strokes (this test asserts
+    // the packing contract, not the LOD policy).
+    const regions = [squareRegion(0, 1, 200)];
     const b = new SceneBuilder();
     const s = b.build(frame(nodes, edges, regions), DEFAULT_THEME, false, 1, 0.75, 0.9);
 
@@ -125,8 +127,17 @@ describe("spiderweb scene builder", () => {
   it("scales outline width by zoom", () => {
     const b = new SceneBuilder();
     const zoom = 2;
-    const s = b.build(frame([], [], [squareRegion(0, 1, 5)], zoom), DEFAULT_THEME, false, zoom, 0.75, 1);
+    // A region large enough on screen that the outline LOD does not skip it.
+    const s = b.build(frame([], [], [squareRegion(0, 1, 60)], zoom), DEFAULT_THEME, false, zoom, 0.75, 1);
     // stroke half-width is (1px / zoom) in world units
     expect(s.strokeSeg[4]).toBeCloseTo(0.5, 6);
+  });
+
+  it("skips outlines when regions are sub-pixel on screen", () => {
+    const b = new SceneBuilder();
+    const zoom = 2;
+    // 5 world units * zoom 2 = 10 screen px, below the LOD threshold.
+    const s = b.build(frame([], [], [squareRegion(0, 1, 5)], zoom), DEFAULT_THEME, false, zoom, 0.75, 1);
+    expect(s.strokeCount).toBe(0);
   });
 });

@@ -22,6 +22,19 @@ export class SimFrameAdapter {
   private regions: RegionGeometry[] = [];
   private frameNo = 0;
   private lastVersion = -1;
+  /** Force the next adapt() to mark regions dirty (used when a theme flag changes). */
+  private forceRegionRedraw = false;
+
+  /** Mark regions for a redraw even if the version did not change. */
+  markRegionsDirty(): void { this.forceRegionRedraw = true; }
+
+  /** Latest node positions, indexed by slot — lets the main thread keep hit-testing in sync. */
+  positions(out: Float32Array): void {
+    for (let i = 0; i < this.nodes.length; i++) {
+      out[i * 2] = this.nodes[i].x;
+      out[i * 2 + 1] = this.nodes[i].y;
+    }
+  }
 
   /** Call once with the static topology from the worker `ready` message. */
   init(init: SimInit): void {
@@ -45,7 +58,8 @@ export class SimFrameAdapter {
       (node as { x: number }).x = nd[b];
       (node as { y: number }).y = nd[b + 1];
     }
-    const changed = frame.version !== this.lastVersion;
+    const changed = frame.version !== this.lastVersion || this.forceRegionRedraw;
+    this.forceRegionRedraw = false;
     this.lastVersion = frame.version;
     if (changed) this.regions = unpackRegions(frame.contours, frame.hardBoundaries, frame.version);
     for (let i = 0; i < this.clusters.length && i * 2 + 1 < frame.centroids.length; i++) {

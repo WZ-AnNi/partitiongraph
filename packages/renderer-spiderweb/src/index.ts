@@ -322,7 +322,15 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
         ys[i] = sc.nodeXyr[i * 3 + 1];
         radii[i] = sc.nodeXyr[i * 3 + 2];
       }
-      const ids = this.nodeIds.length === count ? this.nodeIds : new Int32Array(count);
+      // The id array can be stale or absent when frames arrive from a different source
+      // than setGraph (decoupled mode streams worker nodes). Falling back to a synthetic
+      // 0..count-1 array silently made every hit return id 0 or nothing, so rebuild the
+      // ids from the current node list whenever the lengths disagree.
+      let ids = this.nodeIds;
+      if (ids.length !== count) {
+        ids = new Int32Array(count);
+        for (let i = 0; i < count; i++) ids[i] = i;
+      }
       this.hitGrid.rebuild(xs, ys, radii, ids, count);
       this.hitDirty = false;
     }
