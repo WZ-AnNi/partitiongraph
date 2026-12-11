@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  Graph,
-  NodeFlag,
-  Rng,
-  checksumFloats,
-  fittingViewport,
-  generateDataset,
-  verifyDataset,
-} from "@partitiongraph/core";
+import { Graph, NodeFlag, fittingViewport, generateDataset, verifyDataset } from "@partitiongraph/core"
+import { Rng, checksumFloats } from "@partitiongraph/core/internal";
 
 describe("Rng", () => {
   it("is deterministic for a seed", () => {

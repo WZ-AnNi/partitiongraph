@@ -18,15 +18,8 @@ import {
   type RenderFrame,
   type RendererTheme,
 } from "@partitiongraph/renderer";
-import {
-  generateDataset,
-  fittingViewport,
-  screenToWorld,
-  worldToScreen,
-  type GraphSnapshot,
-  type RegionGeometry,
-  type Viewport,
-} from "@partitiongraph/core";
+import { generateDataset, fittingViewport, type GraphSnapshot, type RegionGeometry, type Viewport } from "@partitiongraph/core"
+import { screenToWorld, worldToScreen } from "@partitiongraph/core/internal";
 import { PixiAdapter, createAdapter } from "../../packages/renderer-pixi/src/index.js";
 
 const dataset = generateDataset({ nodes: 400, edges: 900, clusters: 8, seed: 42 });

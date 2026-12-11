@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  TypeScriptBackend,
-  vectorOpsBatch,
-  splineBatch,
-  spatialHashBuild,
-  polygonIntersectionBatch,
-  polygonOffsetBatch,
-  quadtreeBuild,
-} from "@partitiongraph/compute";
+import { TypeScriptBackend } from "@partitiongraph/compute"
+import { vectorOpsBatch, splineBatch, spatialHashBuild, polygonIntersectionBatch, polygonOffsetBatch, quadtreeBuild } from "@partitiongraph/compute/internal";
 
 /** Interleaved CCW square ring [x0,y0,...]. */
 function square(x0: number, y0: number, w: number): number[] {

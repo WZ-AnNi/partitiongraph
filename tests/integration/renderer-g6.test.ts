@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { NodeFlag, fittingViewport, generateDataset, screenToWorld, viewportWorldBounds, worldToScreen } from "@partitiongraph/core";
+import { NodeFlag, fittingViewport, generateDataset } from "@partitiongraph/core"
+import { screenToWorld, viewportWorldBounds, worldToScreen } from "@partitiongraph/core/internal";
 import { DEFAULT_THEME } from "@partitiongraph/renderer";
 import type { RegionGeometry, Viewport } from "@partitiongraph/renderer";
 

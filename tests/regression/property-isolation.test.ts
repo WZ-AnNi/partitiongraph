@@ -13,7 +13,7 @@ import {
   type Ring,
   type Vec2,
 } from "@partitiongraph/geometry";
-import { Rng } from "@partitiongraph/core";
+import { Rng } from "@partitiongraph/core/internal";
 
 /**
  * Property-based tests for the isolation guarantees.

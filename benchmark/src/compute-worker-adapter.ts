@@ -1,7 +1,7 @@
 import { parentPort } from "node:worker_threads";
 import { TypeScriptBackend } from "@partitiongraph/compute";
-import type { WorkerRequest, WorkerResult } from "@partitiongraph/compute";
-import { collectResultTransferables } from "@partitiongraph/compute";
+import type { WorkerRequest, WorkerResult } from "@partitiongraph/compute/internal";
+import { collectResultTransferables } from "@partitiongraph/compute/internal";
 
 /**
  * Node bridge for the compute worker.

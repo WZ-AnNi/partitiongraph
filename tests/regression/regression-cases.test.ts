@@ -10,7 +10,8 @@ import {
   type Vec2,
 } from "@partitiongraph/geometry";
 import { marchingSquares, ScalarField } from "@partitiongraph/shape/internal";
-import { Graph, generateDataset, Rng, checksumFloats } from "@partitiongraph/core";
+import { Graph, generateDataset } from "@partitiongraph/core"
+import { Rng, checksumFloats } from "@partitiongraph/core/internal";
 import { applyCollisionsSpatial } from "@partitiongraph/layout/internal";
 import { Quadtree } from "@partitiongraph/spatial/internal";
 import type { RegionGeometry } from "@partitiongraph/core";

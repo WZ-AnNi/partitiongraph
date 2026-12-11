@@ -1,12 +1,12 @@
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
-  // Only the library entry. The worker entry (src/worker-entry.ts) is exported as
-  // SOURCE so the consuming bundler inlines the engine into the worker chunk -- a
-  // pre-built worker that imports "@partitiongraph/engine" cannot run in a browser
-  // (bare module specifiers do not resolve there).
-  entry: ["src/index.ts"],
+  entry: ["src/index.ts", "src/internal.ts"],
   format: ["esm"],
+  // Keep workspace packages external: their .d.mts must stay REFERENCES, not be inlined.
+  // Inlining duplicated class declarations (e.g. ComputeScheduler with a private field)
+  // and made structurally identical types mutually unassignable.
+  external: [/^@partitiongraph\//],
   target: "es2022",
   dts: true,
   clean: true,

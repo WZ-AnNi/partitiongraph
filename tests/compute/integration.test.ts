@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ComputeScheduler, TypeScriptBackend } from "@partitiongraph/compute";
 import { WasmBackend } from "@partitiongraph/compute-wasm";
-import { ComputeIntegration, resetComputeDemotions } from "@partitiongraph/engine";
+import { ComputeIntegration, resetComputeDemotions } from "@partitiongraph/engine/internal";
 
 /**
  * Engine <-> compute integration.

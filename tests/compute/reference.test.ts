@@ -1,16 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  ComputeScheduler,
-  DEFAULT_POLICY,
-  TypeScriptBackend,
-  checkAgainstReference,
-  compareFloats,
-  detectEnvironment,
-  detectWasmSimd,
-  detectWasmThreads,
-  formatReports,
-  makeFixtures,
-} from "@partitiongraph/compute";
+import { ComputeScheduler, TypeScriptBackend, checkAgainstReference, compareFloats, detectEnvironment, formatReports, makeFixtures } from "@partitiongraph/compute"
+import { DEFAULT_POLICY, detectWasmSimd, detectWasmThreads } from "@partitiongraph/compute/internal";
 
 /**
  * Tests for the compute layer's reference backend, capability detection, scheduler

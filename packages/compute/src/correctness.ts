@@ -10,7 +10,7 @@ import type {
   MarchingSquaresInput,
   PolygonDistanceBatchInput,
 } from "./types.js";
-import { Rng } from "@partitiongraph/core";
+import { Rng } from "@partitiongraph/core/internal";
 
 /**
  * Cross-backend correctness harness.

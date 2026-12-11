@@ -1,15 +1,6 @@
-import {
-  Graph,
-  NodeFlag,
-  identityViewport,
-  type ClusterId,
-  type GraphSnapshot,
-  type IsolationMode,
-  type RegionGeometry,
-  type ValidationResult,
-  type Viewport,
-  type Viewport as Vp,
-} from "@partitiongraph/core";
+import { Graph, NodeFlag, type ClusterId, type GraphSnapshot, type IsolationMode, type RegionGeometry, type ValidationResult, type Viewport } from "@partitiongraph/core"
+import { type Viewport as Vp } from "@partitiongraph/core/internal"
+import { identityViewport } from "@partitiongraph/core/internal";
 import { DEFAULT_FORCE_PARAMS, type ForceParams } from "@partitiongraph/layout";
 import {
   DEFAULT_CLUSTER_PARAMS,

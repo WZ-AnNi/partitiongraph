@@ -10,9 +10,10 @@
  *   worker -> main : { id, regions, valid, timings, solverStatus, validRegionCount }
  */
 
-import { runRegionPipeline, unpackPipelineInput } from "@partitiongraph/engine";
-import type { PipelineOptions } from "@partitiongraph/engine";
-import type { PackedPipelineInput, PipelineResponse } from "@partitiongraph/engine";
+import { runRegionPipeline, unpackPipelineInput } from "@partitiongraph/engine/internal";
+import type { PipelineOptions } from "@partitiongraph/engine/internal";
+import type { PipelineResponse } from "@partitiongraph/engine"
+import type { PackedPipelineInput } from "@partitiongraph/engine/internal";
 
 interface Request {
   readonly id: number;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { NodeFlag, worldToScreen, screenToWorld, type Viewport } from "@partitiongraph/core";
+import { NodeFlag, type Viewport } from "@partitiongraph/core"
+import { worldToScreen, screenToWorld } from "@partitiongraph/core/internal";
 import {
   panByScreenDelta,
   safeZoom,

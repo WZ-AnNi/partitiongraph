@@ -3,12 +3,8 @@ import { Worker } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { generateDataset, DATASET_SCALES } from "@partitiongraph/core";
-import {
-  PartitionGraphEngine,
-  PipelineWorkerClient,
-  packPipelineInput,
-  runRegionPipeline,
-} from "@partitiongraph/engine";
+import { PartitionGraphEngine, PipelineWorkerClient } from "@partitiongraph/engine"
+import { packPipelineInput, runRegionPipeline } from "@partitiongraph/engine/internal";
 import type { PipelineResponse, WorkerTransport } from "@partitiongraph/engine";
 
 /**
@@ -20,7 +16,9 @@ import type { PipelineResponse, WorkerTransport } from "@partitiongraph/engine";
  * reads), while packed arrays clone in 0.46 ms or transfer in 0.19 ms.
  */
 const here = dirname(fileURLToPath(import.meta.url));
-const engineDist = pathToFileURL(resolve(here, "../../packages/engine/dist/index.mjs")).href;
+// The worker needs the pipeline internals (unpackPipelineInput/runRegionPipeline), which
+// live on the package's internal entry — the public entry no longer exports them.
+const engineDist = pathToFileURL(resolve(here, "../../packages/engine/dist/internal.mjs")).href;
 
 const WORKER_SOURCE =
   'const { parentPort } = require("node:worker_threads");' +

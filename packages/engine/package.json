@@ -19,6 +19,10 @@
     "./worker-entry": {
       "types": "./src/worker-entry.ts",
       "import": "./src/worker-entry.ts"
+    },
+    "./internal": {
+      "types": "./dist/internal.d.mts",
+      "import": "./dist/internal.mjs"
     }
   },
   "files": [

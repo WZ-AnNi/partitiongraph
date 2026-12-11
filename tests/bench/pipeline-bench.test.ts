@@ -1,6 +1,7 @@
 import { describe, it } from "vitest";
 import { generateDataset, DATASET_SCALES } from "@partitiongraph/core";
-import { PartitionGraphEngine, runRegionPipeline } from "@partitiongraph/engine";
+import { PartitionGraphEngine } from "@partitiongraph/engine"
+import { runRegionPipeline } from "@partitiongraph/engine/internal";
 
 /** Where does the pipeline spend its time? Interleaved, warm-up discarded. */
 const WARMUP = 2;
