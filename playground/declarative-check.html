@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Declarative API check</title>
+<style>html,body{margin:0;background:#0b0d12;overflow:hidden}#host{width:100vw;height:100vh}</style>
+</head><body><div id="host"></div>
+<script type="module">
+import { createPartitionGraph } from "/@fs/D:/Dev-Project/t/partitiongraph/packages/partitiongraph/src/index.ts";
+
+window.__runDeclarative = async (opts) => {
+  const frames = [];
+  const app = await createPartitionGraph({
+    container: "#host",
+    dataset: opts.dataset,
+    renderer: "spiderweb",
+    decoupled: opts.decoupled,
+    onFrame: (s) => frames.push(s),
+  });
+  // Let it run for a bit.
+  await new Promise((r) => setTimeout(r, opts.waitMs ?? 4000));
+  const fpsAvg = frames.length > 1
+    ? frames.slice(1).reduce((a, s) => a + s.fps, 0) / (frames.length - 1)
+    : 0;
+  const last = frames[frames.length - 1] ?? null;
+  // Exercise the declarative controls.
+  app.setMinimumSpacing(40);
+  app.setTheme({ background: "#0a0a0a" });
+  app.resize();
+  const out = {
+    frames: frames.length,
+    fpsAvg: Math.round(fpsAvg * 10) / 10,
+    last,
+    nodes: app.dataset.graph.nodeCount,
+    edges: app.dataset.graph.edgeCount,
+    hasEngine: !!app.engine,
+    hasAdapter: !!app.adapter,
+  };
+  app.destroy();
+  return out;
+};
+</script></body></html>

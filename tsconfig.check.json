@@ -30,7 +30,8 @@
         "./packages/engine/src/index.ts"
       ],
       "@partitiongraph/renderer": [
-        "./packages/renderer/src/index.ts"
+        "./packages/renderer/src/index.ts",
+        "./packages/partitiongraph/src/index.ts"
       ],
       "@partitiongraph/benchmark": [
         "./benchmark/src/index.ts"

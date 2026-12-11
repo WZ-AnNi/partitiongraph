@@ -1,0 +1,53 @@
+{
+  "name": "@partitiongraph/partitiongraph",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Declarative entry point: create a running graph in one call",
+  "license": "MIT",
+  "main": "./dist/index.mjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./src": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "prepublishOnly": "tsdown"
+  },
+  "dependencies": {
+    "@partitiongraph/core": "*",
+    "@partitiongraph/engine": "*",
+    "@partitiongraph/renderer": "*"
+  },
+  "peerDependencies": {
+    "@partitiongraph/spiderweb": "*",
+    "@partitiongraph/renderer-pixi": "*",
+    "@partitiongraph/renderer-sigma": "*",
+    "@partitiongraph/renderer-g6": "*"
+  },
+  "peerDependenciesMeta": {
+    "@partitiongraph/spiderweb": {
+      "optional": true
+    },
+    "@partitiongraph/renderer-pixi": {
+      "optional": true
+    },
+    "@partitiongraph/renderer-sigma": {
+      "optional": true
+    },
+    "@partitiongraph/renderer-g6": {
+      "optional": true
+    }
+  }
+}

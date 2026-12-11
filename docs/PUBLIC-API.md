@@ -1,5 +1,34 @@
 # Public API surface
 
+## Declarative entry point
+
+Most applications should not touch the per-package API at all. One call describes the
+graph you want and returns a running one:
+
+```ts
+import { createPartitionGraph } from "@partitiongraph/partitiongraph";
+
+const pg = await createPartitionGraph({
+  container: "#host",   // element or selector
+  dataset: "large",     // a preset scale, or an explicit DatasetSpec
+  renderer: "spiderweb",// spiderweb | pixi | sigma | g6
+  decoupled: true,      // physics in a worker, rendering at display rate
+  theme: { background: "#0b0d12" },
+  onFrame: (stats) => console.log(stats.fps),
+});
+
+pg.setMinimumSpacing(40);
+pg.loadDataset("medium");
+await pg.useRenderer("pixi");
+pg.destroy();
+```
+
+That is the whole setup: dataset generation, engine construction, adapter loading, the
+worker (when `decoupled`), the frame loop and teardown are all owned by the library.
+The `png`-style per-package API below remains available for applications that need
+lower-level control.
+
+
 Each package exposes two entry points:
 
 - **`@partitiongraph/<pkg>`** — the supported, public API. Small by design.
@@ -14,6 +43,7 @@ If a symbol is only consumed by another package or by a test, it belongs on `/in
 
 | package | public symbols | notes |
 |---|---:|---|
+| partitiongraph | 5 | **declarative entry: `createPartitionGraph` + app/option types** |
 | compute | 46 | backend contract, scheduler, kernel I/O types |
 | geometry | 41 | vector/polygon primitives other packages share |
 | core | 33 | data model + dataset generator |
@@ -29,7 +59,8 @@ If a symbol is only consumed by another package or by a test, it belongs on `/in
 | layout | 2 | force params only |
 | renderer-pixi | 2 | `createAdapter` + adapter |
 
-**Total: 192 public symbols across 14 packages**, down from 470 before the split (−59%).
+**Total: 197 public symbols across 15 packages**, down from 470 before the split (−58%).
+Of those, an application normally needs **5** (`createPartitionGraph` and its types).
 
 ## What changed
 

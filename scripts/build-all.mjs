@@ -26,6 +26,7 @@ const ORDER = [
   ["renderer-spiderweb", "packages"],
   ["compute", "packages"],
   ["compute-webgpu", "packages"],
+  ["partitiongraph", "packages"],
   ["benchmark", "."],
 ];
 

@@ -25,6 +25,7 @@ export default defineConfig({
       "@partitiongraph/engine/internal": new URL("./packages/engine/src/internal.ts", import.meta.url).pathname,
       "@partitiongraph/engine": new URL("./packages/engine/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/renderer": new URL("./packages/renderer/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/partitiongraph": new URL("./packages/partitiongraph/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/benchmark": new URL("./benchmark/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/compute/internal": new URL("./packages/compute/src/internal.ts", import.meta.url).pathname,
       "@partitiongraph/compute": new URL("./packages/compute/src/index.ts", import.meta.url).pathname,

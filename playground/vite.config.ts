@@ -27,6 +27,7 @@ export default defineConfig({
       "@partitiongraph/engine/internal": resolve(__dirname, "../packages/engine/src/internal.ts"),
       "@partitiongraph/engine": resolve(__dirname, "../packages/engine/src/index.ts"),
       "@partitiongraph/renderer": resolve(__dirname, "../packages/renderer/src/index.ts"),
+      "@partitiongraph/partitiongraph": resolve(__dirname, "../packages/partitiongraph/src/index.ts"),
       "@partitiongraph/benchmark": resolve(__dirname, "../benchmark/src/index.ts"),
       "@partitiongraph/renderer-sigma": resolve(__dirname, "../packages/renderer-sigma/src/index.ts"),
       "@partitiongraph/renderer-g6": resolve(__dirname, "../packages/renderer-g6/src/index.ts"),
