@@ -9,7 +9,7 @@
 
 import type { NodeView, EdgeView, ClusterState, RegionGeometry, Viewport } from "@partitiongraph/core";
 import type { RenderFrame } from "@partitiongraph/renderer";
-import { generateDataset } from "@partitiongraph/core";
+import { generateDataset, NodeFlag } from "@partitiongraph/core";
 import type { SimFrame, SimInit } from "./sim-worker-protocol.js";
 
 /** Floats per node in the worker's packed frame (x, y, radius, cluster, flags). */
@@ -24,6 +24,16 @@ export class SimFrameAdapter {
   private lastVersion = -1;
   /** Force the next adapt() to mark regions dirty (used when a theme flag changes). */
   private forceRegionRedraw = false;
+  private selectedId: number | null = null;
+  private appliedSelection: number | null = null;
+
+  /**
+   * Highlight one node (or clear with null). Decoupled frames come from the worker's
+   * flags, so selection has to be applied on this side after each adapt().
+   */
+  setSelected(nodeId: number | null): void {
+    this.selectedId = nodeId;
+  }
 
   /** Mark regions for a redraw even if the version did not change. */
   markRegionsDirty(): void { this.forceRegionRedraw = true; }
@@ -58,6 +68,16 @@ export class SimFrameAdapter {
       (node as { x: number }).x = nd[b];
       (node as { y: number }).y = nd[b + 1];
     }
+    // Overlay the main-thread selection onto the worker's flags: the worker knows
+    // nothing about UI selection, and it would otherwise be overwritten every frame.
+    for (let i = 0; i < this.nodes.length; i++) {
+      const isSel = this.selectedId !== null && this.nodes[i].id === this.selectedId;
+      const flags = (this.nodes[i].flags & ~NodeFlag.Selected) | (isSel ? NodeFlag.Selected : 0);
+      (this.nodes[i] as { flags: number }).flags = flags;
+    }
+    // A selection change must reach the GPU even when the graph version is unchanged.
+    const selectionChanged = this.selectedId !== this.appliedSelection;
+    this.appliedSelection = this.selectedId;
     const changed = frame.version !== this.lastVersion || this.forceRegionRedraw;
     this.forceRegionRedraw = false;
     this.lastVersion = frame.version;
@@ -75,7 +95,7 @@ export class SimFrameAdapter {
       clusters: this.clusters,
       regions: this.regions,
       viewport,
-      dirty: { nodes: true, edges: false, regions: changed, viewport: true, fullRedraw },
+      dirty: { nodes: selectionChanged || fullRedraw, edges: false, regions: changed, viewport: true, fullRedraw },
     };
   }
 }

@@ -48,7 +48,12 @@ export type SimCommand =
   | SimInit
   | { readonly type: "viewport"; readonly x: number; readonly y: number; readonly zoom: number }
   | { readonly type: "run"; readonly ticks: number }
-  | { readonly type: "pause" };
+  | { readonly type: "pause" }
+  /**
+   * Drag forwarding. In decoupled mode the worker owns physics, so pointer-driven drags
+   * must reach the worker's graph or the node never moves on screen.
+   */
+  | { readonly type: "drag"; readonly phase: "begin" | "move" | "end"; readonly nodeId: number; readonly x?: number; readonly y?: number };
 
 export type SimMessage =
   | { readonly type: "frame"; readonly frame: SimFrame }

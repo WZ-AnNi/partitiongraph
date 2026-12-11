@@ -43,8 +43,16 @@ export class NodeHitGrid {
     return (cx + 1048576) * 2097152 + (cy + 1048576);
   }
 
-  /** Returns the id of the nearest node whose disc contains the point, or null. */
-  hit(worldX: number, worldY: number): number | null {
+  /**
+   * Returns the id of the nearest node whose disc (expanded by `slop` world units)
+   * contains the point, or null.
+   *
+   * `slop` exists because node discs are tiny at typical zoom: a 1px-radius node is
+   * almost impossible to click, which made selection feel broken. The caller supplies
+   * a slop derived from a fixed screen-pixel target so the hit area stays usable at
+   * every zoom level.
+   */
+  hit(worldX: number, worldY: number, slop = 0): number | null {
     if (this.count === 0) return null;
     const cx = Math.floor(worldX / this.cellSize);
     const cy = Math.floor(worldY / this.cellSize);
@@ -59,7 +67,7 @@ export class NodeHitGrid {
         for (const i of list) {
           const dx = worldX - this.xs[i];
           const dy = worldY - this.ys[i];
-          const r = this.radii[i];
+          const r = this.radii[i] + slop;
           if (dx * dx + dy * dy <= r * r) {
             const d2 = dx * dx + dy * dy;
             // Nearest centre wins; ties resolve to the lower id for determinism.

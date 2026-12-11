@@ -3,7 +3,7 @@ import {
   SimulationWorkerClient,
   SimFrameAdapter,
 } from "@partitiongraph/engine";
-import { generateDataset, DATASET_SCALES, type DatasetScale } from "@partitiongraph/core";
+import { generateDataset, DATASET_SCALES, NodeFlag, type DatasetScale } from "@partitiongraph/core";
 import { visibleEdges, type RendererAdapter, type RenderFrame } from "@partitiongraph/renderer";
 import { FpsMeter } from "@partitiongraph/benchmark";
 import { ComputePanel } from "./compute-panel";
@@ -66,6 +66,9 @@ let lastSimVersion = -1;
 let lastSimTickMs = 0;
 /** Remaining warm-up ticks reported by the worker (0 = live). */
 let simWarmupRemaining = 0;
+/** Currently highlighted node (click-to-select), or null. */
+let selectedNodeId: number | null = null;
+let prevSelected: number | null = null;
 let datasetMeta: { checksum: number; nodes: number; edges: number; clusters: number } | null = null;
 
 const fps = new FpsMeter();
@@ -146,6 +149,9 @@ function buildDataset(): void {
   const seed = Number(els.seed.value) || 12345;
   const spec = DATASET_SCALES[scale];
   const ds = generateDataset({ scale, nodes: spec.nodes, edges: spec.edges, clusters: spec.clusters, seed });
+  selectedNodeId = null;
+  prevSelected = null;
+  simAdapter.setSelected(null);
   datasetMeta = {
     checksum: ds.metadata.checksum,
     nodes: ds.graph.nodeCount,
@@ -241,11 +247,42 @@ async function mountBackend(name: BackendName): Promise<void> {
     await next.initialize({
       container: els.host,
       handlers: {
-        onDragStart: (id: number) => engine?.beginDrag(id),
-        onDragMove: (id: number, x: number, y: number) => engine?.dragNode(id, x, y),
+        onNodeClick: (id: number | null) => {
+          // Click-to-select. The renderer already hit-tests; this only records which node
+          // is highlighted so the scene can paint it with nodeColorSelected.
+          selectedNodeId = id;
+          if (decoupledEnabled) {
+            // Worker frames carry their own flags, so the overlay lives in the adapter.
+            simAdapter.setSelected(id);
+          } else {
+            // Synchronous mode renders straight from the engine snapshot: set the flag there.
+            if (prevSelected !== null && engine?.graph.hasNode(prevSelected)) {
+              engine.graph.setNodeFlags(prevSelected, engine.graph.getNodeFlags(prevSelected) & ~NodeFlag.Selected);
+            }
+            if (id !== null && engine?.graph.hasNode(id)) {
+              engine.graph.setNodeFlags(id, engine.graph.getNodeFlags(id) | NodeFlag.Selected);
+            }
+          }
+          prevSelected = id;
+        },
+        onDragStart: (id: number) => {
+          // Decoupled: the worker owns the graph, so the drag must be forwarded there.
+          // Calling only the local engine would mark a node the simulation never sees.
+          if (decoupledEnabled && simClient) simClient.beginDrag(id);
+          else engine?.beginDrag(id);
+        },
+        onDragMove: (id: number, x: number, y: number) => {
+          if (decoupledEnabled && simClient) simClient.dragNode(id, x, y);
+          else engine?.dragNode(id, x, y);
+        },
         onDragEnd: (id: number, x: number, y: number) => {
-          engine?.dragNode(id, x, y);
-          engine?.endDrag(id);
+          if (decoupledEnabled && simClient) {
+            simClient.dragNode(id, x, y);
+            simClient.endDrag(id, x, y);
+          } else {
+            engine?.dragNode(id, x, y);
+            engine?.endDrag(id);
+          }
         },
         onViewportChange: (vp: typeof engine extends null ? never : { x: number; y: number; zoom: number; width: number; height: number }) => {
           engine?.setViewport(vp);

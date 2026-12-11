@@ -30,6 +30,9 @@ import { WebGpuBackend, type SceneLike } from "./webgpu.js";
 
 type AnyBackend = WebGpuBackend | WebGl2Backend;
 
+/** Minimum click radius in screen pixels (makes 1px nodes selectable). */
+const HIT_SLOP_PX = 8;
+
 export interface SpiderwebOptions {
   /** Force the WebGL2 path (used by tests and for A/B comparisons). */
   readonly forceWebgl2?: boolean;
@@ -265,7 +268,16 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     // on every build (it cannot know why it was called), so keying uploads off it
     // made every camera move re-send the whole graph.
     const contentChanged = frame.version !== this.uploadedVersion;
-    const upload = contentChanged || scene.edgeTopology !== this.uploadedEdgeTopology;
+    // Explicit dirty flags must also force an upload. Without this, a colour-only change
+    // (e.g. selecting a node while physics is paused so the version does not advance) was
+    // silently dropped and the highlight never reached the GPU.
+    const upload =
+      contentChanged ||
+      frame.dirty.fullRedraw === true ||
+      frame.dirty.nodes === true ||
+      frame.dirty.edges === true ||
+      frame.dirty.regions === true ||
+      scene.edgeTopology !== this.uploadedEdgeTopology;
     this.backend.draw(
       scene,
       [bg.r, bg.g, bg.b, 1],
@@ -334,7 +346,10 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
       this.hitGrid.rebuild(xs, ys, radii, ids, count);
       this.hitDirty = false;
     }
-    return this.hitGrid.hit(worldX, worldY);
+    // Give every node a comfortable click target regardless of its drawn size: an
+    // 8px screen radius converts to world units through the current zoom.
+    const slop = HIT_SLOP_PX / Math.max(1e-6, this.viewport.zoom);
+    return this.hitGrid.hit(worldX, worldY, slop);
   }
 
   /** Node ids are held outside the scene arrays (the scene stores positions only). */
@@ -488,8 +503,16 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     if (this.destroyed) return;
     const { x, y } = this.localXY(ev);
     if (this.draggingId !== null) {
-      this.handlers.onDragEnd?.(this.draggingId, screenToWorldX(this.viewport, x), screenToWorldY(this.viewport, y));
+      const wasDrag = this.movedWhileDown;
+      const id = this.draggingId;
+      this.handlers.onDragEnd?.(id, screenToWorldX(this.viewport, x), screenToWorldY(this.viewport, y));
       this.draggingId = null;
+      // A press-and-release on a node without movement is a CLICK, not a drag. This used
+      // to fall through to nothing, so onNodeClick only ever fired for empty space with a
+      // null id — which is why clicking a node produced no selection anywhere.
+      if (!wasDrag) {
+        this.handlers.onNodeClick?.(id, screenToWorldX(this.viewport, x), screenToWorldY(this.viewport, y));
+      }
     } else if (this.panning) {
       this.panning = false;
       if (!this.movedWhileDown) {

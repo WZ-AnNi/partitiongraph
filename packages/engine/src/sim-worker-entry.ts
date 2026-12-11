@@ -116,6 +116,11 @@ scope.onmessage = (event: MessageEvent<SimCommand>) => {
       loop();
     } else if (cmd.type === "pause") {
       running = false;
+    } else if (cmd.type === "drag") {
+      if (!engine) return;
+      if (cmd.phase === "begin") engine.beginDrag(cmd.nodeId);
+      else if (cmd.phase === "move") engine.dragNode(cmd.nodeId, cmd.x ?? 0, cmd.y ?? 0);
+      else engine.endDrag(cmd.nodeId);
     }
   } catch (err) {
     scope.postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });

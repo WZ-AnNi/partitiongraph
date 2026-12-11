@@ -186,16 +186,23 @@ export class SceneBuilder {
       const nd = nodes[i];
       this.nodeXyr[i * 3] = nd.x;
       this.nodeXyr[i * 3 + 1] = nd.y;
-      this.nodeXyr[i * 3 + 2] = nd.radius;
+      // radius is assigned below once the selection state is known
       const fixed = (nd.flags & NodeFlag.Fixed) !== 0;
-      const dragging = (nd.flags & 4) !== 0;
-      const packed = packRGBA(fixed ? nodeFixed : dragging ? nodeSelected : nodeBase);
+      const dragging = (nd.flags & NodeFlag.Dragging) !== 0;
+      // Selected was declared on NodeFlag but never consumed here, so clicking a node
+      // could not produce any visual feedback.
+      const selected = (nd.flags & NodeFlag.Selected) !== 0;
+      const packed = packRGBA(fixed ? nodeFixed : dragging || selected ? nodeSelected : nodeBase);
+      // A selected node is drawn larger as well as recoloured: at typical radii (1-2 px)
+      // a colour change alone is invisible, which made click-to-select look broken.
+      const drawRadius = selected ? nd.radius * 3 + 2 : nd.radius;
+      this.nodeXyr[i * 3 + 2] = drawRadius;
       this.nodeColor[i] = packed;
       // Same pass, GPU layout: no second traversal later. The colour lane is written
       // through a persistent Uint32 view (creating a view per node is far slower).
       this.nodeInstance[i * 4] = nd.x;
       this.nodeInstance[i * 4 + 1] = nd.y;
-      this.nodeInstance[i * 4 + 2] = nd.radius;
+      this.nodeInstance[i * 4 + 2] = drawRadius;
       this.nodeInstanceU32[i * 4 + 3] = packed;
       this.hitXy[i * 2] = nd.x;
       this.hitXy[i * 2 + 1] = nd.y;

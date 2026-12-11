@@ -58,6 +58,17 @@ export class SimulationWorkerClient {
     this.worker.postMessage({ type: "run", ticks } satisfies SimCommand);
   }
 
+  /** Forward a pointer drag to the worker's graph (decoupled mode). */
+  beginDrag(nodeId: number): void {
+    this.worker.postMessage({ type: "drag", phase: "begin", nodeId } satisfies SimCommand);
+  }
+  dragNode(nodeId: number, x: number, y: number): void {
+    this.worker.postMessage({ type: "drag", phase: "move", nodeId, x, y } satisfies SimCommand);
+  }
+  endDrag(nodeId: number, x: number, y: number): void {
+    this.worker.postMessage({ type: "drag", phase: "end", nodeId, x, y } satisfies SimCommand);
+  }
+
   pause(): void {
     this.worker.postMessage({ type: "pause" } satisfies SimCommand);
   }
