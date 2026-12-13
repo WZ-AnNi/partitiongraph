@@ -24,6 +24,7 @@ const ORDER = [
   ["renderer-pixi", "packages"],
   ["renderer-spiderweb", "packages"],
   ["compute", "packages"],
+  ["compute-wasm", "packages"],
   ["compute-webgpu", "packages"],
   ["partitiongraph", "packages"],
   ["benchmark", "."],

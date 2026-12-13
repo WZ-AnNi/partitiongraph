@@ -4,12 +4,12 @@
   "type": "module",
   "description": "Rust/WASM SIMD compute backend for partitiongraph",
   "license": "MIT",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "import": "./src/index.ts"
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
     },
     "./src": {
       "types": "./src/index.ts",
@@ -17,11 +17,14 @@
     }
   },
   "files": [
+    "dist",
     "src",
     "pkg-simd"
   ],
   "scripts": {
-    "build": "node build.mjs"
+    "build": "tsdown",
+    "build:wasm": "node build.mjs",
+    "prepublishOnly": "npm run build && node check-artifact.mjs"
   },
   "dependencies": {
     "@partitiongraph/compute": "*"

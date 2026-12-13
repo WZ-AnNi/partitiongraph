@@ -26,6 +26,7 @@
     "soak": "node --expose-gc scripts/soak.mjs",
     "ci": "npm run typecheck && npm run test && npm run build",
     "build:all": "node scripts/build-all.mjs",
+    "build:wasm": "npm run build:wasm -w @partitiongraph/compute-wasm",
     "build:backends": "node scripts/build-backends.mjs",
     "verify:playground": "node scripts/verify-playground.mjs",
     "verify": "node scripts/build-all.mjs && npm run typecheck && npx vitest run && node scripts/verify-playground.mjs",
