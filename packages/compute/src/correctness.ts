@@ -3,7 +3,6 @@ import type {
   BubbleFieldInput,
   CollisionCandidatesInput,
   ConstraintProjectionInput,
-  DispatchResult,
   ForceSimulationInput,
   ForceSimulationOutput,
   KernelName,

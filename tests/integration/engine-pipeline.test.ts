@@ -8,7 +8,7 @@ function makeEngine(mode: "strict-envelope" | "strict-geometry", nodes = 600, cl
   const engine = new PartitionGraphEngine(ds.graph, {
     isolationMode: mode,
     minimumSpacing: spacing,
-    pipeline: { contourResolution: 64, solverIterations: 20, solverTimeBudgetMs: 50 },
+    pipeline: { contourResolution: 64, solverIterations: 20 },
   });
   return { engine, ds };
 }

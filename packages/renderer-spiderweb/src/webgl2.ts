@@ -223,8 +223,6 @@ export class WebGl2Backend {
   private nodeTexW = 1024;
   private nodeTexH = 0;
   private nodeScratch = new Float32Array(0);
-  /** Scene revision already resident in the GPU objects (skip uploads when equal). */
-  private uploadedRevision = -1;
   private uploadedEdgeTopology = -1;
   private edgeIndexBuffer: WebGLBuffer | null = null;
   private edgeIndexCount = 0;
@@ -314,7 +312,6 @@ export class WebGl2Backend {
   ): void {
     const gl = this.gl;
     const upload = opts.upload !== false;
-    if (upload) this.uploadedRevision = scene.revision;
     // Viewport culling depends on the camera, so a pan/zoom must re-pack even when the
     // scene content is unchanged (which is exactly when `upload` is false).
     const clipKey = uniforms.clip.join(",");

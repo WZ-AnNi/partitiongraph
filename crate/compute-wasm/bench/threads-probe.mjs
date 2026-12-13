@@ -2,7 +2,7 @@
 /**
  * Reproducible WASM-threads investigation.
  *
- * The backend does NOT ship a wasm-threads variant; docs/wasm-backend.md explains
+ * The backend does NOT ship a wasm-threads variant; docs/api.md explains
  * why, and this script reproduces every claim in that section:
  *
  *   node crate/compute-wasm/bench/threads-probe.mjs

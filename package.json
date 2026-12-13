@@ -31,7 +31,8 @@
     "verify": "node scripts/build-all.mjs && npm run typecheck && npx vitest run && node scripts/verify-playground.mjs",
     "playground:build": "npm run build -w @partitiongraph/playground",
     "test:compute": "vitest run tests/compute tests/compute-webgpu",
-    "test:gpu": "vitest run tests/compute-webgpu"
+    "test:gpu": "vitest run tests/compute-webgpu",
+    "dead:scan": "node scripts/dead-code-scan.mjs"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
@@ -46,7 +47,6 @@
   "workspaces": [
     "packages/*",
     "benchmark",
-    "playground",
-    "crate/*"
+    "playground"
   ]
 }

@@ -210,14 +210,4 @@ function nowMs(): number {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
 }
 
-/** Scenario descriptions for the report/UI. */
-export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, string> = {
-  "static-render": "Frozen scene: renderer throughput only (no layout, no region rebuild).",
-  "dynamic-layout": "Full node + cluster force simulation every frame, regions follow.",
-  drag: "A node is dragged along a deterministic path; geometry re-derived each frame.",
-  "region-update": "Region contours recomputed every frame while the layout runs.",
-  "constraint-stress": "Isolation solver under continuous perturbation (worst case for spacing).",
-  "zoom-pan": "Camera sweep only: viewport transform cost.",
-  resize: "Backing-store resize churn (least favourable case for allocation).",
-  "mixed-workload": "Layout + drag + region update + solve + render simultaneously.",
-};
+

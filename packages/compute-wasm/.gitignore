@@ -1,0 +1,4 @@
+# Rust/WASM build artifacts (produced by build.mjs; rebuilt on demand)
+pkg-simd/
+# tsdown output
+dist/

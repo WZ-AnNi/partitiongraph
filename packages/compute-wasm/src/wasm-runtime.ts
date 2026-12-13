@@ -65,7 +65,7 @@ export function simdSupported(): boolean {
   return simdCache;
 }
 /** Must match ABI_VERSION in the Rust source. */
-export const EXPECTED_ABI_VERSION = 3;
+export const EXPECTED_ABI_VERSION = 4;
 
 /** Kernel status codes, mirrored from lib.rs. */
 export const STATUS = {
@@ -95,12 +95,12 @@ export interface WasmExports {
   ): number;
   pg_polygon_distance_batch(
     vertices: number, vertexCount: number, ringSizes: number, ringCount: number,
-    pairs: number, pairCount: number, distancesOut: number, useSimd: number
+    pairs: number, pairCount: number, distancesOut: number
   ): number;
   pg_bubble_field(
     nodeCount: number, nodeX: number, nodeY: number, nodeWeight: number, cols: number, rows: number,
     originX: number, originY: number, stepX: number, stepY: number, sigma: number, cutoff: number,
-    valuesOut: number, peakOut: number, useSimd: number
+    valuesOut: number, peakOut: number
   ): number;
   pg_marching_squares(
     cols: number, rows: number, values: number, isoLevel: number, insideAbove: number,
@@ -129,7 +129,7 @@ export interface WasmExports {
     deltas: number, miterLimit: number, out: number
   ): number;
   // libm parity probes: exported so tests can prove Rust's wasm libm matches V8's
-  // Math.* bit-for-bit, which is what makes the scalar backend bit-identical.
+  // Math.* bit-for-bit.
   pg_probe_exp(x: number): number;
   pg_probe_hypot(x: number, y: number): number;
   pg_probe_js_hypot(x: number, y: number): number;
@@ -148,12 +148,12 @@ export interface WasmLoadResult {
  * Candidate URLs for the .wasm artifact.
  *
  * This module is imported from two layouts: `src/` during tests (via the tsconfig
- * alias) and `dist/` when published. The artifact lives in `pkg/` next to `src/`,
- * i.e. two levels up from `dist/` and one level up from `src/`. Both are tried so a
- * test and a shipped build find the same file.
+ * alias) and `dist/` when published. The single SIMD artifact lives in `pkg-simd/`
+ * next to `src/`, i.e. two levels up from `dist/` and one level up from `src/`.
+ * Both are tried so a test and a shipped build find the same file.
  */
-function artifactUrls(simd: boolean): URL[] {
-  const dir = simd ? "pkg-simd" : "pkg";
+function artifactUrls(): URL[] {
+  const dir = "pkg-simd";
   // `import.meta.url` differs between the test runner (which may serve modules from
   // a virtual path) and a built package, so directory walking is not reliable on its
   // own. Enumerate the plausible anchor points explicitly.
@@ -169,10 +169,9 @@ function artifactUrls(simd: boolean): URL[] {
   const g = globalThis as unknown as { process?: { cwd?: () => string } };
   const cwd = g.process?.cwd?.();
   if (cwd) {
-    // The crate now lives at <repo>/crate/compute-wasm (outside packages/). Try the
-    // working directory itself, the crate location, and the legacy packages/ path so
-    // an old checkout still resolves.
-    for (const base of [cwd, cwd + "/crate/compute-wasm", cwd + "/packages/compute-wasm"]) {
+    // The TypeScript package (and its pkg-simd/ artifact) lives here;
+    // the crate fallback keeps pre-split checkouts and cargo target-tree builds working.
+    for (const base of [cwd, cwd + "/packages/compute-wasm", cwd + "/crate/compute-wasm"]) {
       const candidate = new URL("file:///" + (base + "/" + dir + "/compute_wasm_bg.wasm").replace(/\\/g, "/").replace(/^\//, ""));
       urls.push(candidate);
     }
@@ -188,7 +187,7 @@ async function readArtifact(options: LoadOptions): Promise<ArrayBuffer | null> {
   // An explicit override always wins, so a test or a benchmark can point at a
   // fixture artifact without depending on the directory layout.
   if (options.bytes) return options.bytes;
-  for (const url of artifactUrls(options.simd === true)) {
+  for (const url of artifactUrls()) {
     try {
       if (isNode) {
         const bytes = await readFile(fileURLToPath(url));
@@ -233,10 +232,8 @@ async function readExplicit(pathOrUrl: string | URL): Promise<ArrayBuffer | null
  * than loading generated JS glue, which would cost a second fetch and a copy.
  */
 export interface LoadOptions {
-  /** Select the SIMD artifact (pkg-simd/) instead of the scalar one (pkg/). */
-  readonly simd?: boolean;
   /** Explicit path or URL to the artifact; overrides the search. */
-  readonly wasmPath?: string | URL;
+  readonly wasmPath?: string | URL | undefined;
   /** Explicit artifact bytes; overrides everything else. */
   readonly bytes?: ArrayBuffer;
 }
@@ -254,13 +251,12 @@ export async function loadWasm(options: LoadOptions = {}): Promise<WasmLoadResul
     bytes = await readArtifact(options);
   }
   if (!bytes) {
-    const dir = options.simd === true ? "pkg-simd" : "pkg";
     return {
       ok: false,
       simd: false,
       reason:
-        "WASM artifact not found at ../" + dir + "/compute_wasm_bg.wasm - build it with " +
-        "node crate/compute-wasm/build.mjs (requires cargo + the wasm32-unknown-unknown target)",
+        "SIMD WASM artifact not found at ../pkg-simd/compute_wasm_bg.wasm - build it with " +
+        "npm run build -w @partitiongraph/compute-wasm (requires cargo + the wasm32-unknown-unknown target)",
     };
   }
   try {

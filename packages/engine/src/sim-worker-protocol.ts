@@ -41,7 +41,7 @@ export interface SimInit {
   readonly width: number;
   readonly height: number;
   /** Physics-only ticks to run before the first frame is streamed. */
-  readonly warmupTicks?: number;
+  readonly warmupTicks?: number | undefined;
 }
 
 export type SimCommand =

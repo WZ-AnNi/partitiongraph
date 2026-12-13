@@ -127,18 +127,3 @@ export function circleIntersectsBounds(
   );
 }
 
-/**
- * Sigma reports viewport coordinates relative to the container's bounding box,
- * which already excludes page scroll. Given a container offset (the difference
- * between the sigma canvas' client rect and the world whose origin the caller
- * uses), this maps a container-relative point into world space.
- */
-export function containerPointToWorld(
-  viewport: Viewport,
-  containerX: number,
-  containerY: number,
-  offsetX = 0,
-  offsetY = 0,
-): { x: number; y: number } {
-  return screenToWorld(viewport, containerX - offsetX, containerY - offsetY);
-}

@@ -33,9 +33,6 @@
 /** Perimeter segments of the shared unit disc. */
 export const DISC_SEGMENTS = 32;
 
-/** Vertex count of the shared disc (centre + rim with duplicated seam). */
-export const DISC_VERTEX_COUNT = DISC_SEGMENTS + 2;
-
 /**
  * Build the shared unit-disc fan geometry used by every node instance.
  *

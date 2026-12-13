@@ -1,7 +1,7 @@
-import type { Ring, Polygon } from "./polygon.js";
+import type { Ring } from "./polygon.js";
 import { dedupeRing, signedArea, perimeter } from "./polygon.js";
 import type { Vec2 } from "./vector.js";
-import { cross, distance, dot, normalize, sub } from "./vector.js";
+import { cross, distance, normalize, sub } from "./vector.js";
 
 /**
  * Polygon offsetting (outward / inward).
@@ -185,28 +185,6 @@ function pointInRingLocal(p: Vec2, ring: readonly Vec2[]): boolean {
     } else if (b.y <= p.y && (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0) wn--;
   }
   return wn !== 0;
-}
-
-/** Offset every ring of a polygon. Holes are offset in the opposite direction. */
-export function offsetPolygon(poly: Polygon, delta: number, options: OffsetOptions = {}): Polygon {
-  const out: Polygon = [];
-  for (let i = 0; i < poly.length; i++) {
-    const d = i === 0 ? delta : -delta;
-    const r = offsetRing(poly[i], d, options);
-    if (r.length >= 3) out.push(r);
-  }
-  return out;
-}
-
-/** Inward offset with a negative delta convenience wrapper. */
-export function insetRing(ring: readonly Vec2[], delta: number, options: OffsetOptions = {}): Ring {
-  return offsetRing(ring, -delta, options);
-}
-
-/** Approximate perimeter-preserving scale about the centroid (cheap fallback). */
-export function scaleRingAboutCentroid(ring: readonly Vec2[], factor: number): Ring {
-  const c = ringCentroid(ring);
-  return ring.map((p) => ({ x: c.x + (p.x - c.x) * factor, y: c.y + (p.y - c.y) * factor }));
 }
 
 export { perimeter };

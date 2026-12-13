@@ -393,4 +393,3 @@ function pointInRing(p: Vec2, ring: readonly Vec2[]): boolean {
   return wn !== 0;
 }
 
-export { signedArea as contourSignedArea };

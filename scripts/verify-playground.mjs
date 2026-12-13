@@ -93,7 +93,7 @@ try {
     });
   }
   const compute = {};
-  for (const kind of ["typescript", "wasm", "webgpu", "auto"]) {
+  for (const kind of ["typescript", "wasm-simd", "webgpu", "auto"]) {
     try {
       compute[kind] = await runCompute(kind);
     } catch (err) {
@@ -132,7 +132,7 @@ try {
   }
   const liveBackends = {
     typescript: await waitLiveBackend("typescript", 8000),
-    wasm: await waitLiveBackend("wasm", 20000),
+    "wasm-simd": await waitLiveBackend("wasm-simd", 20000),
     webgpu: await waitLiveBackend("webgpu", 30000),
   };
   // Leave it on Auto for the final state.
@@ -281,7 +281,7 @@ try {
 
   const liveOk =
     liveBackends.typescript === "typescript" &&
-    (liveBackends.wasm.startsWith("wasm") || /unavailable|fallback/.test(liveBackends.wasm)) &&
+    (liveBackends["wasm-simd"].startsWith("wasm") || /unavailable|fallback/.test(liveBackends["wasm-simd"])) &&
     (liveBackends.webgpu.startsWith("webgpu") || /unavailable|fallback/.test(liveBackends.webgpu));
 
   // "123 / 2000 (bridges hidden)" -> the hidden run must draw strictly fewer.

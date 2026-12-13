@@ -36,10 +36,6 @@ import { SigmaAdapter, createAdapter } from "../../packages/renderer-sigma/src/i
  * the Node suite.
  */
 
-const WEBGL_REASON =
-  "sigma@4 requires WebGL 2 and a real DOM; Node/jsdom provide neither. Pure logic is covered by the " +
-  "transform/culling/hit-test/overlay suites in renderer-sigma.test.ts.";
-
 function node(id: number, x: number, y: number, radius = 4, flags = 0): NodeView {
   return { id, x, y, radius, mass: 1, cluster: 0, flags };
 }
@@ -253,5 +249,5 @@ describe("SigmaAdapter without a GPU (browser-only boot guarded)", () => {
 // sigma against a real WebGL 2 context in Chrome through Playwright instead of
 // asserting that a browser would be needed. This file keeps the headless half.
 //
-// Kept as documentation of why the split exists:
-export const WEBGL_SPLIT_REASON = WEBGL_REASON;
+// Kept as documentation of why the split exists (the explanation used to live in a
+// constant that nothing read).

@@ -1,5 +1,3 @@
-import type { BackendKind, BackendCapabilities } from "./types.js";
-
 /**
  * Environment capability detection.
  *
@@ -11,9 +9,9 @@ import type { BackendKind, BackendCapabilities } from "./types.js";
 
 export interface EnvironmentInfo {
   readonly hasWebGPU: boolean;
-  readonly webgpuReason?: string;
+  readonly webgpuReason?: string | undefined;
   readonly hasSharedArrayBuffer: boolean;
-  readonly sharedArrayBufferReason?: string;
+  readonly sharedArrayBufferReason?: string | undefined;
   readonly crossOriginIsolated: boolean;
   readonly hasWorker: boolean;
   readonly hasWebAssembly: boolean;
@@ -127,16 +125,3 @@ export async function detectEnvironment(): Promise<EnvironmentInfo> {
   };
 }
 
-/** Build a capabilities record for a backend that cannot run, with a real reason. */
-export function unavailable(kind: BackendKind, reason: string, kernels: BackendCapabilities["kernels"] = []): BackendCapabilities {
-  return {
-    kind,
-    available: false,
-    reason,
-    parallelism: 0,
-    supportsLargeBuffers: false,
-    transferCostly: false,
-    deterministic: false,
-    kernels,
-  };
-}

@@ -1,5 +1,4 @@
 import type {
-  AABB,
   ClusterState,
   EdgeView,
   GraphSnapshot,
@@ -103,7 +102,39 @@ export interface RendererCapabilities {
   readonly drawCalls?: number;
 }
 
-export type RendererBackendName = "sigma" | "g6" | "pixi" | "spiderweb" | "mock";
+export type RendererBackendName = "sigma" | "pixi" | "spiderweb" | "mock";
+
+/**
+ * Deduplicating hover state shared by every adapter.
+ *
+ * Pointer moves arrive at display rate; a hover consumer must only hear about
+ * transitions. `update` ignores repeats for the same node and emits `null` exactly
+ * once when the pointer leaves. Keeping this here means all backends have identical
+ * hover semantics, including the "no node" sentinel.
+ */
+export class NodeHoverTracker {
+  private current: number | null = null;
+
+  constructor(private readonly emit?: (nodeId: number | null, x: number, y: number) => void) {}
+
+  /** Node id currently hovered, or null. */
+  get hovered(): number | null {
+    return this.current;
+  }
+
+  /** Report a hit test result. Returns true when the hovered node changed. */
+  update(nodeId: number | null, x: number, y: number): boolean {
+    if (nodeId === this.current) return false;
+    this.current = nodeId;
+    this.emit?.(nodeId, x, y);
+    return true;
+  }
+
+  /** Clear the hover state (pointer left the surface) at the given world position. */
+  clear(x: number, y: number): boolean {
+    return this.update(null, x, y);
+  }
+}
 
 /** Interaction callbacks. The adapter reports intent; the engine owns state. */
 export interface RendererEventHandlers {
@@ -117,14 +148,20 @@ export interface RendererEventHandlers {
   readonly onViewportChange?: (viewport: Viewport, source: "user" | "api") => void;
   /** Hit test result on click. */
   readonly onNodeClick?: (nodeId: number | null, x: number, y: number) => void;
+  /**
+   * Pointer hover changed: a node was entered (`nodeId`) or every node was left
+   * (`null`), at world position (x, y). Adapters fire this only on change, so a
+   * handler can be used directly for tooltips or highlight state.
+   */
+  readonly onNodeHover?: (nodeId: number | null, x: number, y: number) => void;
   /** Container resized. */
   readonly onResize?: (width: number, height: number) => void;
 }
 
 export interface RendererMountOptions {
   readonly container: HTMLElement;
-  readonly theme?: RendererTheme;
-  readonly handlers?: RendererEventHandlers;
+  readonly theme?: RendererTheme | undefined;
+  readonly handlers?: RendererEventHandlers | undefined;
   /** Required for adapters that need an explicit size; otherwise measured. */
   readonly width?: number;
   readonly height?: number;

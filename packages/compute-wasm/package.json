@@ -2,7 +2,7 @@
   "name": "@partitiongraph/compute-wasm",
   "version": "0.1.0",
   "type": "module",
-  "description": "Rust/WASM compute backend (scalar + wasm SIMD) for partitiongraph",
+  "description": "Rust/WASM SIMD compute backend for partitiongraph",
   "license": "MIT",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -18,13 +18,10 @@
   },
   "files": [
     "src",
-    "pkg",
     "pkg-simd"
   ],
   "scripts": {
-    "build": "node build.mjs",
-    "build:scalar": "node build.mjs --scalar",
-    "build:simd": "node build.mjs --simd"
+    "build": "node build.mjs"
   },
   "dependencies": {
     "@partitiongraph/compute": "*"

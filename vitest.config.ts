@@ -33,7 +33,7 @@ export default defineConfig({
       // prefix replacements, so the root alias would otherwise swallow "/internal".
       "@partitiongraph/compute-webgpu/internal": new URL("./packages/compute-webgpu/src/internal.ts", import.meta.url).pathname,
       "@partitiongraph/compute-webgpu": new URL("./packages/compute-webgpu/src/index.ts", import.meta.url).pathname,
-      "@partitiongraph/compute-wasm": new URL("./crate/compute-wasm/src/index.ts", import.meta.url).pathname,
+      "@partitiongraph/compute-wasm": new URL("./packages/compute-wasm/src/index.ts", import.meta.url).pathname,
       "@partitiongraph/spiderweb": new URL("./packages/renderer-spiderweb/src/index.ts", import.meta.url).pathname,
     },
   },

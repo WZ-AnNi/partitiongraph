@@ -35,10 +35,6 @@ import type { Vec2 } from "@partitiongraph/core";
 export interface SmoothingOptions {
   /** Number of output samples per input segment. Higher = smoother. */
   readonly subdivisions?: number;
-  /** Catmull-Rom tension in [0,1]; 0 = sharp, 0.5 = standard, 1 = very round. */
-  readonly tension?: number;
-  /** Clamp the result inside this ring when provided. */
-  readonly boundary?: readonly Vec2[];
 }
 
 /**
@@ -49,32 +45,44 @@ export function smoothCatmullRom(ring: readonly Vec2[], options: SmoothingOption
   const n = ring.length;
   if (n < 3) return ring.map((p) => ({ x: p.x, y: p.y }));
   const subdiv = Math.max(1, Math.min(32, options.subdivisions ?? 4));
-  const tension = Math.max(0, Math.min(1, options.tension ?? 0.5));
-  // Standard Catmull-Rom uses 0.5; scale by tension to allow flattening.
-  const s = 0.5 * (1 - tension) + 0.5;
-  void s;
+  // Centripetal Catmull-Rom (alpha = 0.5). The uniform parameterization used before
+  // divides equal parameter steps by unequal chord lengths, which overshoots on
+  // unevenly resampled rings and can make the curve cross itself. Centripetal knots
+  // remove cusps and loops while still interpolating every control point.
+  const ALPHA = 0.5;
   const out: Vec2[] = [];
   for (let i = 0; i < n; i++) {
     const p0 = ring[(i - 1 + n) % n];
     const p1 = ring[i];
     const p2 = ring[(i + 1) % n];
     const p3 = ring[(i + 2) % n];
+    const d01 = Math.max(1e-9, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+    const d12 = Math.max(1e-9, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+    const d23 = Math.max(1e-9, Math.hypot(p3.x - p2.x, p3.y - p2.y));
+    if (d12 <= 1e-8) {
+      out.push({ x: p1.x, y: p1.y });
+      continue;
+    }
+    const t0 = 0;
+    const t1 = t0 + Math.pow(d01, ALPHA);
+    const t2 = t1 + Math.pow(d12, ALPHA);
+    const t3 = t2 + Math.pow(d23, ALPHA);
     for (let k = 0; k < subdiv; k++) {
-      const t = k / subdiv;
-      const t2 = t * t;
-      const t3 = t2 * t;
-      // Uniform Catmull-Rom basis, tension-scaled tangents.
-      const m1x = (p2.x - p0.x) * 0.5 * (1 - tension) + (p2.x - p1.x) * tension * 0.5;
-      const m1y = (p2.y - p0.y) * 0.5 * (1 - tension) + (p2.y - p1.y) * tension * 0.5;
-      const m2x = (p3.x - p1.x) * 0.5 * (1 - tension) + (p2.x - p1.x) * tension * 0.5;
-      const m2y = (p3.y - p1.y) * 0.5 * (1 - tension) + (p2.y - p1.y) * tension * 0.5;
-      const h00 = 2 * t3 - 3 * t2 + 1;
-      const h10 = t3 - 2 * t2 + t;
-      const h01 = -2 * t3 + 3 * t2;
-      const h11 = t3 - t2;
+      const t = t1 + ((t2 - t1) * k) / subdiv;
+      // Barry-Goldman pyramidal evaluation.
+      const a1x = ((t1 - t) * p0.x + (t - t0) * p1.x) / (t1 - t0);
+      const a1y = ((t1 - t) * p0.y + (t - t0) * p1.y) / (t1 - t0);
+      const a2x = ((t2 - t) * p1.x + (t - t1) * p2.x) / (t2 - t1);
+      const a2y = ((t2 - t) * p1.y + (t - t1) * p2.y) / (t2 - t1);
+      const a3x = ((t3 - t) * p2.x + (t - t2) * p3.x) / (t3 - t2);
+      const a3y = ((t3 - t) * p2.y + (t - t2) * p3.y) / (t3 - t2);
+      const b1x = ((t2 - t) * a1x + (t - t0) * a2x) / (t2 - t0);
+      const b1y = ((t2 - t) * a1y + (t - t0) * a2y) / (t2 - t0);
+      const b2x = ((t3 - t) * a2x + (t - t1) * a3x) / (t3 - t1);
+      const b2y = ((t3 - t) * a2y + (t - t1) * a3y) / (t3 - t1);
       out.push({
-        x: h00 * p1.x + h10 * m1x + h01 * p2.x + h11 * m2x,
-        y: h00 * p1.y + h10 * m1y + h01 * p2.y + h11 * m2y,
+        x: ((t2 - t) * b1x + (t - t1) * b2x) / (t2 - t1),
+        y: ((t2 - t) * b1y + (t - t1) * b2y) / (t2 - t1),
       });
     }
   }
@@ -250,45 +258,3 @@ function pointInRing(p: Vec2, ring: readonly Vec2[]): boolean {
   return wn !== 0;
 }
 
-/** Douglas-Peucker simplification for a closed ring. */
-export function simplifyRing(ring: readonly Vec2[], tolerance: number): Vec2[] {
-  const n = ring.length;
-  if (n <= 4) return ring.map((p) => ({ x: p.x, y: p.y }));
-  const keep = new Uint8Array(n);
-  keep[0] = 1;
-  keep[Math.floor(n / 2)] = 1;
-  const stack: Array<[number, number]> = [
-    [0, Math.floor(n / 2)],
-    [Math.floor(n / 2), n - 1],
-  ];
-  // Also close the loop back to index 0.
-  stack.push([n - 1, 0]);
-  while (stack.length) {
-    const [a, b] = stack.pop()!;
-    if (b - a < 2 && !(a === n - 1 && b === 0)) continue;
-    let maxD = -1;
-    let maxI = -1;
-    const pa = ring[a];
-    const pb = ring[b];
-    const dx = pb.x - pa.x;
-    const dy = pb.y - pa.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const steps = a === n - 1 && b === 0 ? n - a : b - a;
-    for (let k = 1; k < steps; k++) {
-      const i = (a + k) % n;
-      const p = ring[i];
-      const d = Math.abs((p.x - pa.x) * dy - (p.y - pa.y) * dx) / len;
-      if (d > maxD) {
-        maxD = d;
-        maxI = i;
-      }
-    }
-    if (maxD > tolerance && maxI >= 0) {
-      keep[maxI] = 1;
-      stack.push([a, maxI], [maxI, b]);
-    }
-  }
-  const out: Vec2[] = [];
-  for (let i = 0; i < n; i++) if (keep[i]) out.push({ x: ring[i].x, y: ring[i].y });
-  return out.length >= 3 ? out : ring.map((p) => ({ x: p.x, y: p.y }));
-}

@@ -1,4 +1,4 @@
-import { Graph, NodeFlag, type ClusterId, type GraphSnapshot, type IsolationMode, type RegionGeometry, type ValidationResult, type Viewport } from "@partitiongraph/core"
+import { Graph, NodeFlag, type ClusterId, type GraphSnapshot, type IsolationMode, type RegionGeometry, type SolverStatus, type ValidationResult, type Viewport } from "@partitiongraph/core"
 import { type Viewport as Vp } from "@partitiongraph/core/internal"
 import { identityViewport } from "@partitiongraph/core/internal";
 import { DEFAULT_FORCE_PARAMS, type ForceParams } from "@partitiongraph/layout";
@@ -68,7 +68,7 @@ export interface EngineFrame {
   readonly validation: ValidationResult;
   readonly valid: boolean;
   readonly timings: PipelineTimings;
-  readonly solverStatus: string;
+  readonly solverStatus: SolverStatus;
   readonly stats: EngineStats;
 }
 
@@ -103,7 +103,6 @@ export interface TickOptions {
 
 export class PartitionGraphEngine {
   readonly graph: Graph;
-  private options: EngineOptions;
   private forceParams: ForceParams;
   private clusterParams: ClusterLayoutParams;
   private pipelineOptions: PipelineOptions;
@@ -132,16 +131,12 @@ export class PartitionGraphEngine {
   private geometryWorker: PipelineWorkerClient | null = null;
   /** Geometry returned by the worker, waiting to be published on the next tick. */
   private pendingWorkerGeometry: PipelineResponse | null = null;
-  /** Last worker reply id already published (diagnostics only). */
-  private lastConsumedWorkerId = -1;
   private computeFallbacks = 0;
   private lastForceBackend = "typescript";
   private clusterFollow = false;
-  private collisionsResolvedLastStep = 0;
 
   constructor(graph: Graph, options: EngineOptions = {}) {
     this.graph = graph;
-    this.options = options;
     this.forceParams = { ...DEFAULT_FORCE_PARAMS, ...(options.forceParams ?? {}) };
     this.clusterParams = {
       ...DEFAULT_CLUSTER_PARAMS,
@@ -351,7 +346,6 @@ export class PartitionGraphEngine {
       // it to PipelineResult is what left clusterVersions undefined and crashed the
       // incremental path on the following frame.
       this.lastPipeline = reply.result;
-      this.lastConsumedWorkerId = reply.id;
     }
 
     // 2. Main-thread work: forces + cluster layout only.
@@ -387,7 +381,7 @@ export class PartitionGraphEngine {
       if (result) {
         this.applyForceResult(result);
         if (this.forceParams.collisions) {
-          this.collisionsResolvedLastStep = applyCollisionsSpatial(
+          applyCollisionsSpatial(
             this.graph,
             this.forceParams.collisionPadding,
             this.forceParams.collisionMaxPasses ?? 10
@@ -458,7 +452,7 @@ export class PartitionGraphEngine {
       // function default (24) while `stepNodeForces` uses `collisionMaxPasses` (10), so
       // the async path silently did 2.4x the collision work: measured 123-140 ms per
       // frame here, 63% of everything the compute path spent on "forces".
-      this.collisionsResolvedLastStep = applyCollisionsSpatial(
+      applyCollisionsSpatial(
         this.graph,
         this.forceParams.collisionPadding,
         this.forceParams.collisionMaxPasses ?? 10
@@ -599,6 +593,12 @@ export class PartitionGraphEngine {
       }
       nodeForce = stepNodeForces(this.graph, this.neighbourCtx, this.forceParams);
       this.ticksSinceIndexRebuild++;
+      // The force step writes the position arrays directly (that is the whole point
+      // of the SoA hot path), which bypasses Graph's version counter. Without this,
+      // getSnapshot() hands the cluster stage and the renderer a snapshot of the
+      // PREVIOUS frame's positions. The invariant test S10 measured a published
+      // snapshot lagging the live graph by 86.6 px.
+      this.graph.markPositionsChanged();
       // The inline path ran, so this frame's forces are TypeScript's, even if a
       // previous frame used an accelerated backend.
       this.lastForceBackend = "typescript";
@@ -611,7 +611,8 @@ export class PartitionGraphEngine {
     if (runLayout && this.graph.clusterCount > 0) {
       this.graph.refreshClusterGeometry();
       const snap = this.getSnapshot();
-      const res = stepClusterLayout(snap.clusters, snap.nodes, this.clusterMotions, this.clusterParams);
+      const radii = this.computeClusterRadii(snap.clusters);
+      const res = stepClusterLayout(snap.clusters, snap.nodes, this.clusterMotions, this.clusterParams, radii);
       this.clusterMotions = res.motions;
       clusterMotions = res.motions.length;
       // Apply cluster centre changes as a gentle pull on members: translation of
@@ -650,6 +651,10 @@ export class PartitionGraphEngine {
       // successive frames; after a reset/rebuild we run several passes so the very
       // first published frame is already settled.
       {
+        // One pull pass per frame after the first (eight on the first frame to
+        // settle). A second pass was measured and does NOT reduce the residual
+        // outside-node count in the G8b stress case -- those nodes are outside for a
+        // geometry reason, not an unconverged pull -- so it was removed again.
         const passes = this.lastPipeline ? 1 : 8;
         for (let pass = 0; pass < passes; pass++) {
           const probe =
@@ -675,6 +680,10 @@ export class PartitionGraphEngine {
     if (options.viewport) this._viewport = options.viewport;
     this.frameCounter++;
 
+    // Cluster separation, containment pulls and the async force path also write raw
+    // arrays. The frame that is published must describe the positions it actually
+    // produced, so invalidate the snapshot cache once more before publishing.
+    if (runLayout || runRegions) this.graph.markPositionsChanged();
     const snapshot = this.getSnapshot();
     const validation = pipeline?.validation ?? emptyValidation();
     const regions = pipeline?.regions ?? [];
@@ -885,7 +894,14 @@ export class PartitionGraphEngine {
     // Use the real hard-boundary polygon (not a bounding circle): a node can be
     // outside the region yet inside its bounding box, and pulling on the bbox centre
     // would then smear the cloud instead of containing it.
-    const byCluster = new Map<number, { ring: readonly { x: number; y: number }[]; cx: number; cy: number }>();
+    // Dense id-keyed tables instead of a Map and a per-node object literal: this
+    // loop touches every node every frame, and the Map lookup + `{x, y}` allocation
+    // were measurable next to the point-in-ring test itself.
+    let maxCid = 0;
+    for (const region of regions) if (region.regionId > maxCid) maxCid = region.regionId;
+    const targetRing: (readonly { x: number; y: number }[] | null)[] = new Array(maxCid + 1).fill(null);
+    const targetCx = new Float64Array(maxCid + 1);
+    const targetCy = new Float64Array(maxCid + 1);
     for (const region of regions) {
       if (region.hardBoundary.length < 3) continue;
       let cx = 0;
@@ -895,20 +911,98 @@ export class PartitionGraphEngine {
         cy += p.y;
       }
       const k = region.hardBoundary.length;
-      byCluster.set(region.regionId, { ring: region.hardBoundary, cx: cx / k, cy: cy / k });
+      targetRing[region.regionId] = region.hardBoundary;
+      targetCx[region.regionId] = cx / k;
+      targetCy[region.regionId] = cy / k;
     }
 
+    // Member centroid per cluster: a better interior target than the ring's vertex
+    // average, which can fall outside a concave (clipped) contour.
+    const sumX = new Float64Array(maxCid + 1);
+    const sumY = new Float64Array(maxCid + 1);
+    const cnt = new Int32Array(maxCid + 1);
+    const n = this.graph.nodeCount;
+    for (let i = 0; i < n; i++) {
+      const cid = clusterArr[i];
+      if (cid < 0 || cid > maxCid) continue;
+      sumX[cid] += xs[i];
+      sumY[cid] += ys[i];
+      cnt[cid]++;
+    }
+    const memberCx = new Float64Array(maxCid + 1);
+    const memberCy = new Float64Array(maxCid + 1);
+    for (let cid = 1; cid <= maxCid; cid++) {
+      const k = cnt[cid];
+      if (k > 0) {
+        memberCx[cid] = sumX[cid] / k;
+        memberCy[cid] = sumY[cid] / k;
+      }
+    }
+    const interior = { x: 0, y: 0 };
+
+    const flags = this.graph.flagsArray();
+    const probe = { x: 0, y: 0 };
     for (let i = 0; i < this.graph.nodeCount; i++) {
       const cid = clusterArr[i];
       if (cid < 0) continue;
-      const target = byCluster.get(cid);
-      if (!target) continue;
-      if (this.graph.isNodeFixed(ids[i])) continue;
-      if (pointInRing({ x: xs[i], y: ys[i] }, target.ring)) continue;
-      const dx = target.cx - xs[i];
-      const dy = target.cy - ys[i];
+      const ring = targetRing[cid];
+      if (!ring) continue;
+      if ((flags[i] & NodeFlag.Fixed) !== 0) continue;
+      probe.x = xs[i];
+      probe.y = ys[i];
+      if (pointInRing(probe, ring)) continue;
+      // Pull toward a point that is guaranteed INSIDE this ring. Aiming at the
+      // vertex-average can fail: for a concave (clipped) contour that average may
+      // itself lie outside, so an escaped node can orbit forever -- the G8b
+      // counterexample found 4/400 nodes still outside after 26 ticks. Project the
+      // node onto the nearest boundary segment and step slightly inward along its
+      // normal instead. The pull is still gradual (half the distance), so no
+      // teleporting.
+      let bestD2 = Infinity;
+      let tx = targetCx[cid];
+      let ty = targetCy[cid];
+      // Prefer the member centroid when it is inside this ring: it is the natural
+      // attractor and does not chase a moving clip edge.
+      interior.x = memberCx[cid];
+      interior.y = memberCy[cid];
+      let haveInterior = cnt[cid] > 0 && pointInRing(interior, ring);
+      if (haveInterior) {
+        tx = interior.x;
+        ty = interior.y;
+      }
+      for (let s = 0, p = ring.length - 1; haveInterior === false && s < ring.length; p = s++) {
+        const a = ring[p];
+        const b = ring[s];
+        const abx = b.x - a.x;
+        const aby = b.y - a.y;
+        const len2 = abx * abx + aby * aby;
+        let t = len2 > 0 ? ((probe.x - a.x) * abx + (probe.y - a.y) * aby) / len2 : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const cx2 = a.x + abx * t;
+        const cy2 = a.y + aby * t;
+        const ddx = cx2 - probe.x;
+        const ddy = cy2 - probe.y;
+        const d2 = ddx * ddx + ddy * ddy;
+        if (d2 >= bestD2) continue;
+        bestD2 = d2;
+        // Inward normal: the ring is CCW, so (-dy, dx) points into the interior.
+        const len = Math.sqrt(len2);
+        if (len < 1e-12) continue;
+        // Published hard boundaries are CCW by construction (orientCCW in the
+        // pipeline; power cells are CCW), so (-dy, dx) is the inward normal. Do not
+        // use a "reference point" to guess the side: for a concave ring that point
+        // can itself be outside, and the flip then sends the node outward.
+        const nx = -aby / len;
+        const ny = abx / len;
+        // Aim a few pixels inside, not just across the line: the contour is rebuilt
+        // from the moved nodes on the same frame, so land clear of the new edge.
+        tx = cx2 + nx * 6;
+        ty = cy2 + ny * 6;
+      }
+      const dx = tx - xs[i];
+      const dy = ty - ys[i];
       const d = Math.hypot(dx, dy) || 1;
-      // Move a solid fraction of the way to the region centre; a few frames converge.
       const step = Math.min(d, Math.max(2, d * 0.5));
       xs[i] += (dx / d) * step;
       ys[i] += (dy / d) * step;
@@ -928,7 +1022,53 @@ export class PartitionGraphEngine {
     queryCircleAfterSlot: (cx: number, cy: number, r: number, minSlot: number, out: ScratchSet): ScratchSet => {
       return this.neighbourIndex.queryCircleAfterSlot(cx, cy, r, minSlot, out);
     },
+    /**
+     * Zero-allocation slot query. This is the path `stepNodeForces` actually uses;
+     * keeping the wrapper's shape in sync matters, because a missing method here
+     * silently falls back to the id round trip (and cost 1.2s in a profile).
+     */
+    querySlotsAfterSlot: (cx: number, cy: number, r: number, minSlot: number, out: Int32Array, filterBox = true): number => {
+      return this.neighbourIndex.querySlotsAfterSlot(cx, cy, r, minSlot, out, filterBox);
+    },
   };
+
+  /**
+   * Enclosing radius per cluster in ONE pass over the node arrays.
+   *
+   * `clusterRadius` filters the entire node array once per cluster; at 30 clusters /
+   * 5k nodes that is 150k comparisons every tick just to answer 30 numbers. This
+   * walks each node once and bins it into its cluster's running maximum.
+   */
+  private computeClusterRadii(clusters: readonly { id: number; centroidX: number; centroidY: number }[]): Float64Array {
+    const k = clusters.length;
+    const radii = new Float64Array(k);
+    if (k === 0) return radii;
+    const idsList = this.graph.clusterIdsList();
+    let maxId = 0;
+    for (const id of idsList) if (id > maxId) maxId = id;
+    const indexOfId = new Int32Array(maxId + 1).fill(-1);
+    for (let i = 0; i < idsList.length; i++) indexOfId[idsList[i]] = i;
+    const cx = new Float64Array(k);
+    const cy = new Float64Array(k);
+    for (let i = 0; i < k; i++) {
+      cx[i] = clusters[i].centroidX;
+      cy[i] = clusters[i].centroidY;
+    }
+    const n = this.graph.nodeCount;
+    const xs = this.graph.xArray();
+    const ys = this.graph.yArray();
+    const rad = this.graph.radiusArray();
+    const clusterArr = this.graph.clusterArray();
+    for (let i = 0; i < n; i++) {
+      const id = clusterArr[i];
+      if (id < 0) continue;
+      const idx = indexOfId[id];
+      if (idx < 0) continue;
+      const d = Math.hypot(xs[i] - cx[idx], ys[i] - cy[idx]) + rad[i];
+      if (d > radii[idx]) radii[idx] = d;
+    }
+    return radii;
+  }
 
   private rebuildNeighbourIndex(force = false): void {
     const n = this.graph.nodeCount;
@@ -941,12 +1081,7 @@ export class PartitionGraphEngine {
         }
         const slot = this.graph.nodeSlotIndex(id);
         const r = this.graph.radiusArray()[slot];
-        this.neighbourIndex.update(id, {
-          minX: this.graph.xArray()[slot] - r,
-          minY: this.graph.yArray()[slot] - r,
-          maxX: this.graph.xArray()[slot] + r,
-          maxY: this.graph.yArray()[slot] + r,
-        });
+        this.neighbourIndex.updateBox(id, this.graph.xArray()[slot], this.graph.yArray()[slot], r);
       }
       this.neighbourIndex.reindex();
       return;
@@ -957,7 +1092,7 @@ export class PartitionGraphEngine {
       const x = this.graph.xArray()[i];
       const y = this.graph.yArray()[i];
       const r = this.graph.radiusArray()[i];
-      this.neighbourIndex.insert(id, { minX: x - r, minY: y - r, maxX: x + r, maxY: y + r });
+      this.neighbourIndex.insertBox(id, x, y, r);
     }
     this.neighbourIndex.reindex();
   }

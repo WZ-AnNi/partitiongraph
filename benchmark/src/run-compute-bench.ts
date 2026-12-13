@@ -4,7 +4,7 @@ import {
   WorkerBackend,
   detectEnvironment,
 } from "@partitiongraph/compute";
-import { WasmBackend, createWasmSimdBackend } from "@partitiongraph/compute-wasm";
+import { createWasmSimdBackend } from "@partitiongraph/compute-wasm";
 import { aggregateComputeResults, benchmarkBackend, computeToMarkdown, type KernelMeasurement } from "./compute-benchmark.js";
 import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
@@ -80,11 +80,10 @@ async function main(): Promise<void> {
   results.push(tsMeasurements);
   console.log(`typescript: measured ${tsMeasurements.length} kernels`);
 
-  // 2. Rust/WASM backend (scalar, and SIMD when the artifact supports it).
+  // 2. Rust/WASM backend (SIMD artifact only).
   for (const [label, backend] of [
-    ["wasm-scalar", new WasmBackend()],
-    // The SIMD variant refuses to init unless the built artifact has SIMD enabled,
-    // so a scalar build reports itself unavailable rather than silently degrading.
+    // init() reports unavailable when the SIMD artifact is missing, rather than
+    // silently degrading to different math.
     ["wasm-simd", createWasmSimdBackend()],
   ] as const) {
     const initResult = await backend.init();

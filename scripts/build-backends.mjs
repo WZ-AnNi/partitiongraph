@@ -22,7 +22,6 @@ mkdirSync(outDir, { recursive: true });
 const BACKENDS = [
   { name: "renderer-pixi", entry: "packages/renderer-pixi/src/index.ts" },
   { name: "renderer-sigma", entry: "packages/renderer-sigma/src/index.ts" },
-  { name: "renderer-g6", entry: "packages/renderer-g6/src/index.ts" },
 ];
 
 const aliases = {

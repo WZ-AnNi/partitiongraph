@@ -101,6 +101,30 @@ function slotDenseSize(graph: Graph): number {
   return max + 1;
 }
 
+// Reusable scratch buffers for the force step.
+//
+// The step runs every frame; allocating two `Float64Array(n)` force accumulators and
+// a slot-candidate buffer per call showed up as GC jitter. These grow monotonically
+// and are single-threaded per module instance (worker threads get their own copy).
+let scratchFx = new Float64Array(0);
+let scratchFy = new Float64Array(0);
+let scratchSlots = new Int32Array(0);
+
+function scratchForceBuffers(n: number): { fxArr: Float64Array; fyArr: Float64Array } {
+  if (scratchFx.length < n) {
+    scratchFx = new Float64Array(n);
+    scratchFy = new Float64Array(n);
+  }
+  scratchFx.fill(0, 0, n);
+  scratchFy.fill(0, 0, n);
+  return { fxArr: scratchFx, fyArr: scratchFy };
+}
+
+function scratchCandidates(n: number): Int32Array {
+  if (scratchSlots.length < n) scratchSlots = new Int32Array(n);
+  return scratchSlots;
+}
+
 export interface StepStats {
   readonly movedNodes: number;
   readonly maxDisplacement: number;
@@ -132,6 +156,12 @@ export function stepNodeForces(
       minSlot: number,
       out: { items: number[]; clear(): void; size: number }
     ): { items: number[]; clear(): void; size: number };
+    /**
+     * Zero-allocation slot query: writes matching SLOT indices into `out` and
+     * returns the count. Preferred over the id-returning variants because the pair
+     * loops index the graph's typed arrays by slot.
+     */
+    querySlotsAfterSlot?(cx: number, cy: number, r: number, minSlot: number, out: Int32Array, filterBox?: boolean): number;
   },
   params: ForceParams = DEFAULT_FORCE_PARAMS
 ): StepStats {
@@ -149,15 +179,21 @@ export function stepNodeForces(
   // --- Cluster centroids for cluster attraction. ---
   // Computed once per step from live positions, not from cached state, so the
   // force is consistent with the geometry used for region updates.
-  const centroidSumX = new Map<number, number>();
-  const centroidSumY = new Map<number, number>();
-  const centroidCount = new Map<number, number>();
+  //
+  // Plain typed arrays keyed by cluster id instead of three Maps: this loop runs
+  // every step and cluster ids are dense, so the Map version spent its time on
+  // hash lookups and per-entry allocation (measured as a top-10 frame cost).
+  let maxClusterId = -1;
+  for (let i = 0; i < n; i++) if (cluster[i] > maxClusterId) maxClusterId = cluster[i];
+  const centroidSumX = new Float64Array(maxClusterId + 1);
+  const centroidSumY = new Float64Array(maxClusterId + 1);
+  const centroidCount = new Int32Array(maxClusterId + 1);
   for (let i = 0; i < n; i++) {
     const ci = cluster[i];
     if (ci < 0) continue;
-    centroidSumX.set(ci, (centroidSumX.get(ci) ?? 0) + xs[i]);
-    centroidSumY.set(ci, (centroidSumY.get(ci) ?? 0) + ys[i]);
-    centroidCount.set(ci, (centroidCount.get(ci) ?? 0) + 1);
+    centroidSumX[ci] += xs[i];
+    centroidSumY[ci] += ys[i];
+    centroidCount[ci]++;
   }
 
   // --- Repulsion via spatial neighbours. ---
@@ -181,8 +217,7 @@ export function stepNodeForces(
   //
   // Determinism is preserved: the traversal order is (i, neighbours of i in hash
   // order, j > i), which is a pure function of the input state.
-  const fxArr = new Float64Array(n);
-  const fyArr = new Float64Array(n);
+  const { fxArr, fyArr } = scratchForceBuffers(n);
 
   // Hoisted loop invariants. The pair loop is the single hottest code path in the
   // engine (measured: 63-77% of a tick), so per-iteration work is kept to arithmetic:
@@ -190,52 +225,87 @@ export function stepNodeForces(
   // mass of node i is loaded once instead of once per neighbour.
   const minD2 = params.repulsionMinDistance * params.repulsionMinDistance;
   const repulsionStrength = params.repulsionStrength;
-  for (let i = 0; i < n; i++) {
-    const xi = xs[i];
-    const yi = ys[i];
-    const idI = ids[i];
-    const mi = mass[i];
-    const fi = i;
-    // Reuse ONE scratch set for every node in the step. The default parameter of
-    // `queryCircle` allocates a fresh ScratchSet (and a box object) per call, i.e.
-    // 20k allocations per frame at large scale -- pure GC pressure on the hottest
-    // path, and it showed up as jitter rather than throughput.
-    // The slot-filtered query drops the "other direction" of every pair before it is
-    // even materialised; the fallback keeps the old behaviour for other index types.
-    out = neighbourIndex.queryCircleAfterSlot
-      ? neighbourIndex.queryCircleAfterSlot(xi, yi, maxRepulseRange, fi, out)
-      : neighbourIndex.queryCircleInto
-        ? neighbourIndex.queryCircleInto(xi, yi, maxRepulseRange, out)
-        : neighbourIndex.queryCircle(xi, yi, maxRepulseRange, out);
-    const cell = out.items;
-    for (let k = 0; k < cell.length; k++) {
-      const otherId = cell[k];
-      // Half of all candidates are the *other* direction of a pair already handled, so
-      // this guard fires on ~50% of iterations (measured: 2.35M candidates -> 1.17M
-      // pairs). It is the first thing tested, before any float work.
-      const j = slotById[otherId];
-      if (j <= fi) continue; // each unordered pair once; also rejects self (j == fi)
-      const dx = xi - xs[j];
-      const dy = yi - ys[j];
-      const d2 = dx * dx + dy * dy;
-      if (d2 < 1e-6) {
-        // Deterministic separation for coincident nodes.
-        const angle = (((fi * 2654435761) ^ (j * 40503)) % 1000) / 1000 * Math.PI * 2;
-        fxArr[fi] += Math.cos(angle) * 0.5;
-        fyArr[fi] += Math.sin(angle) * 0.5;
-        continue;
+  const querySlots = neighbourIndex.querySlotsAfterSlot;
+  const maxRange2 = maxRepulseRange * maxRepulseRange;
+  if (querySlots) {
+    // Fast path: slots straight from the index. No id array read, no growable JS
+    // array push, and no id -> slot map lookup afterwards (profiling had the
+    // id round trip at the top of the whole frame).
+    const candidates = scratchCandidates(n);
+    for (let i = 0; i < n; i++) {
+      const xi = xs[i];
+      const yi = ys[i];
+      const mi = mass[i];
+      // `filterBox = false`: the touched cells already over-approximate the query
+      // box, so skip the four random geometry reads per candidate and reject with
+      // the exact distance below.
+      const count = querySlots.call(neighbourIndex, xi, yi, maxRepulseRange, i, candidates, false);
+      for (let k = 0; k < count; k++) {
+        const j = candidates[k];
+        // `slot > i` already filtered inside the query.
+        const dx = xi - xs[j];
+        const dy = yi - ys[j];
+        const d2 = dx * dx + dy * dy;
+        if (d2 > maxRange2) continue;
+        if (d2 < 1e-6) {
+          // Deterministic separation for coincident nodes.
+          const angle = ((((i * 2654435761) ^ (j * 40503)) % 1000) / 1000) * Math.PI * 2;
+          fxArr[i] += Math.cos(angle) * 0.5;
+          fyArr[i] += Math.sin(angle) * 0.5;
+          continue;
+        }
+        const denom = d2 > minD2 ? d2 : minD2;
+        const f = repulsionStrength / denom;
+        const invD = 1 / Math.sqrt(d2);
+        const px = dx * invD * f;
+        const py = dy * invD * f;
+        const mj = mass[j];
+        fxArr[i] += px * mj;
+        fyArr[i] += py * mj;
+        fxArr[j] -= px * mi;
+        fyArr[j] -= py * mi;
       }
-      // `1/max(d2, minD2)` written as a branch: identical value, no builtin call.
-      const denom = d2 > minD2 ? d2 : minD2;
-      const f = repulsionStrength / denom;
-      const invD = 1 / Math.sqrt(d2);
-      const px = dx * invD * f;
-      const py = dy * invD * f;
-      const mj = mass[j];
-      fxArr[fi] += px * mj;
-      fyArr[fi] += py * mj;
-      fxArr[j] -= px * mi;
-      fyArr[j] -= py * mi;
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const xi = xs[i];
+      const yi = ys[i];
+      const mi = mass[i];
+      const fi = i;
+      // Reuse ONE scratch set for every node in the step. The default parameter of
+      // `queryCircle` allocates a fresh ScratchSet (and a box object) per call, i.e.
+      // 20k allocations per frame at large scale -- pure GC pressure on the hottest
+      // path, and it showed up as jitter rather than throughput.
+      out = neighbourIndex.queryCircleAfterSlot
+        ? neighbourIndex.queryCircleAfterSlot(xi, yi, maxRepulseRange, fi, out)
+        : neighbourIndex.queryCircleInto
+          ? neighbourIndex.queryCircleInto(xi, yi, maxRepulseRange, out)
+          : neighbourIndex.queryCircle(xi, yi, maxRepulseRange, out);
+      const cell = out.items;
+      for (let k = 0; k < cell.length; k++) {
+        const otherId = cell[k];
+        const j = slotById[otherId];
+        if (j <= fi) continue; // each unordered pair once; also rejects self (j == fi)
+        const dx = xi - xs[j];
+        const dy = yi - ys[j];
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 1e-6) {
+          const angle = (((fi * 2654435761) ^ (j * 40503)) % 1000) / 1000 * Math.PI * 2;
+          fxArr[fi] += Math.cos(angle) * 0.5;
+          fyArr[fi] += Math.sin(angle) * 0.5;
+          continue;
+        }
+        const denom = d2 > minD2 ? d2 : minD2;
+        const f = repulsionStrength / denom;
+        const invD = 1 / Math.sqrt(d2);
+        const px = dx * invD * f;
+        const py = dy * invD * f;
+        const mj = mass[j];
+        fxArr[fi] += px * mj;
+        fyArr[fi] += py * mj;
+        fxArr[j] -= px * mi;
+        fyArr[j] -= py * mi;
+      }
     }
   }
 
@@ -252,10 +322,10 @@ export function stepNodeForces(
     // Cluster attraction toward the live centroid.
     const ci = cluster[i];
     if (ci >= 0) {
-      const count = centroidCount.get(ci) ?? 0;
+      const count = centroidCount[ci];
       if (count > 1) {
-        const cx = (centroidSumX.get(ci) ?? 0) / count;
-        const cy = (centroidSumY.get(ci) ?? 0) / count;
+        const cx = centroidSumX[ci] / count;
+        const cy = centroidSumY[ci] / count;
         fx += (cx - xs[i]) * params.clusterStrength * m;
         fy += (cy - ys[i]) * params.clusterStrength * m;
       }
@@ -355,7 +425,7 @@ export function stepNodeForces(
 export function applyCollisionsSpatial(graph: Graph, padding: number, maxPasses = 24): number {
   const n = graph.nodeCount;
   if (n < 2) return 0;
-  const { SpatialHash, ScratchSet } = spatialModule;
+  const { SpatialHash } = spatialModule;
   const xs = graph.xArray();
   const ys = graph.yArray();
   const radius = graph.radiusArray();
@@ -369,20 +439,17 @@ export function applyCollisionsSpatial(graph: Graph, padding: number, maxPasses 
   const pad = maxR * 2 + padding;
   const ids = graph.nodeIdArray();
 
-  // Dense id -> slot table. The inner loop used to call `graph.nodeSlotIndex(id)`
-  // (a Map lookup) once per candidate PAIR; at medium scale that is ~74k lookups per
-  // call and it was a measurable share of the 52 ms this function cost. The ids in
-  // this engine are dense from 0, so a flat table is exact and far cheaper.
-  let maxId = 0;
-  for (let i = 0; i < n; i++) if (ids[i] > maxId) maxId = ids[i];
-  const slotById = new Int32Array(maxId + 1).fill(-1);
-  for (let i = 0; i < n; i++) slotById[ids[i]] = i;
-
   const hash = new SpatialHash({ cellSize: Math.max(8, pad * 2) });
-  for (let i = 0; i < n; i++) {
-    hash.insert(ids[i], { minX: xs[i], minY: ys[i], maxX: xs[i], maxY: ys[i] });
-  }
+  for (let i = 0; i < n; i++) hash.insertPoint(ids[i], xs[i], ys[i]);
   hash.reindex();
+  // Positions at the moment the grid was last (re)built. Later passes query with
+  // a reach inflated by the largest drift, which is exact and skips the O(n)
+  // rescatter between passes. Resnapped when the drift grows past half a cell.
+  const indexedX = new Float64Array(n);
+  const indexedY = new Float64Array(n);
+  indexedX.set(xs.subarray(0, n));
+  indexedY.set(ys.subarray(0, n));
+  let staleMargin = 0;
 
   // --- Iterative projection -------------------------------------------------
   //
@@ -390,8 +457,6 @@ export function applyCollisionsSpatial(graph: Graph, padding: number, maxPasses 
   // passes): correctness is the binding constraint here, not the reindex cost. The
   // real win came from the convergence tolerance below -- the solver used to burn all
   // 24 passes fighting 1e-13 floating-point residue.
-  const scratch = new ScratchSet();
-  const box = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   // --- Touched-frontier scheduling -----------------------------------------
   //
   // Pass 0 scans every node. Later passes only need to scan nodes that moved in the
@@ -403,6 +468,18 @@ export function applyCollisionsSpatial(graph: Graph, padding: number, maxPasses 
   // propagates instead of stopping after one hop.
   const moved = new Int32Array(n);
   const movedState = { count: 0 };
+  // A node can be nudged by several overlapping pairs in one pass; record it once
+  // so the frontier buffer can never overflow its `n` bound.
+  const movedSeen = new Uint32Array(n);
+  // Jacobi accumulators for FREE-vs-FIXED pairs. Applying those pushes one pair at a
+  // time made a free node trapped between fixed circles bounce between them forever
+  // (defect NEW-04: identical residual at 60/400/2000 passes). Summing the escape
+  // directions and applying them once per pass moves the node along the net
+  // direction instead of cycling.
+  const fixedAccX = new Float64Array(n);
+  const fixedAccY = new Float64Array(n);
+  let moveStamp = 0;
+  const collisionSlots = new Int32Array(n);
   const expanded = new Int32Array(n);
   const expandedState = { count: 0 };
   const seenStamp = new Int32Array(n).fill(0);
@@ -415,27 +492,46 @@ export function applyCollisionsSpatial(graph: Graph, padding: number, maxPasses 
     // Pass 0 reuses the index built above: no positions have changed yet, so updating
     // every node and re-sorting the whole grid would reproduce it exactly. That redundant
     // rebuild measured 3.1 ms per call at 20k nodes.
-    if (pass > 0) {
+    if (pass > 0 && staleMargin > pad * 0.5) {
+      // The index has drifted too far to inflate around; resnap it.
       for (let i = 0; i < n; i++) {
-        hash.update(ids[i], { minX: xs[i], minY: ys[i], maxX: xs[i], maxY: ys[i] });
+        hash.setSlotPosition(i, xs[i], ys[i]);
+        indexedX[i] = xs[i];
+        indexedY[i] = ys[i];
       }
-      hash.reindex();
+      hash.reindexInPlace();
+      staleMargin = 0;
     }
     movedState.count = 0;
+    moveStamp++;
+    fixedAccX.fill(0, 0, n);
+    fixedAccY.fill(0, 0, n);
     const resolved = collisionPassDense(
       graph,
       hash,
       padding,
-      pad,
-      scratch,
-      box,
-      slotById,
       maxR,
       active,
       activeCount,
       moved,
-      movedState
+      movedState,
+      movedSeen,
+      moveStamp,
+      collisionSlots,
+      staleMargin,
+      fixedAccX,
+      fixedAccY
     );
+    // How far has anything moved since the grid was built? Expanding every query
+    // by this margin keeps the stale grid exact (a partner is never missed) while
+    // avoiding an O(n) rescatter between passes.
+    for (let m = 0; m < movedState.count; m++) {
+      const i = moved[m];
+      const dx = Math.abs(xs[i] - indexedX[i]);
+      const dy = Math.abs(ys[i] - indexedY[i]);
+      const d = dx > dy ? dx : dy;
+      if (d > staleMargin) staleMargin = d;
+    }
     total += resolved;
     if (resolved === 0) break;
     // Next pass scans the moved nodes AND their spatial neighbours.
@@ -459,16 +555,11 @@ export function applyCollisionsSpatial(graph: Graph, padding: number, maxPasses 
       }
       for (let m = 0; m < movedState.count; m++) {
         const i = moved[m];
-        const reach = radius[i] + maxR + padding;
-        box.minX = xs[i] - reach;
-        box.minY = ys[i] - reach;
-        box.maxX = xs[i] + reach;
-        box.maxY = ys[i] + reach;
-        hash.query(box, scratch);
-        const items = scratch.items;
-        for (let k = 0; k < items.length; k++) {
-          const slot = slotById[items[k]];
-          if (slot < 0 || seen[slot] === stamp) continue;
+        const reach = radius[i] + maxR + padding + staleMargin;
+        const cnt = hash.querySlotsBox(xs[i] - reach, ys[i] - reach, xs[i] + reach, ys[i] + reach, collisionSlots, false);
+        for (let k = 0; k < cnt; k++) {
+          const slot = collisionSlots[k];
+          if (seen[slot] === stamp) continue;
           seen[slot] = stamp;
           expanded[expandedState.count++] = slot;
         }
@@ -515,17 +606,23 @@ function collisionPassDense(
   graph: Graph,
   hash: InstanceType<typeof spatialModule.SpatialHash>,
   padding: number,
-  pad: number,
-  scratch: { items: number[]; clear(): void; size: number },
-  box: { minX: number; minY: number; maxX: number; maxY: number },
-  slotById: Int32Array,
   maxR: number,
   /** When set, only these node slots are scanned (pass 1+ uses the touched frontier). */
   active: Int32Array | null = null,
   activeCount = 0,
   /** When set, slots whose position changed are appended here. */
   movedInto: Int32Array | null = null,
-  movedState: { count: number } | null = null
+  movedState: { count: number } | null = null,
+  /** Per-pass dedup for `movedInto` (a node can be nudged by several pairs). */
+  movedSeen: Uint32Array | null = null,
+  moveStamp = 0,
+  /** Reusable slot output buffer; must hold at least `graph.nodeCount` entries. */
+  slots: Int32Array = new Int32Array(0),
+  /** How far items may have drifted from their indexed positions. */
+  staleMargin = 0,
+  /** Jacobi accumulators for free-vs-fixed corrections (applied once per pass). */
+  fixedAccX: Float64Array = new Float64Array(0),
+  fixedAccY: Float64Array = new Float64Array(0)
 ): number {
   const n = graph.nodeCount;
   const xs = graph.xArray();
@@ -535,6 +632,7 @@ function collisionPassDense(
   const ids = graph.nodeIdArray();
   let resolved = 0;
   const loopCount = active ? activeCount : n;
+  const recordMoved = movedInto !== null && movedState !== null && movedSeen !== null;
   for (let slot = 0; slot < loopCount; slot++) {
     const i = active ? active[slot] : slot;
     const ri = radius[i];
@@ -544,18 +642,12 @@ function collisionPassDense(
     // their centres are within (r_i + r_j + padding). Since r_j <= maxR, a box of
     // r_i + maxR + padding is exact and, for the common small node, several times
     // smaller than the global `pad` -- fewer cells touched per query, same result.
-    const reach = ri + maxR + padding;
-    box.minX = xi - reach;
-    box.minY = yi - reach;
-    box.maxX = xi + reach;
-    box.maxY = yi + reach;
-    hash.query(box, scratch as never);
-    const idI = ids[i];
-    const items = scratch.items;
-    for (let k = 0; k < items.length; k++) {
-      const otherId = items[k];
-      if (otherId === idI) continue;
-      const j = slotById[otherId];
+    const reach = ri + maxR + padding + staleMargin;
+    // No AABB filter: the exact circle test below rejects false positives, and the
+    // filter cost four scattered geometry reads per candidate.
+    const count = hash.querySlotsBox(xi - reach, yi - reach, xi + reach, yi + reach, slots, false);
+    for (let k = 0; k < count; k++) {
+      const j = slots[k];
       if (j <= i) continue;
       const dx = xs[j] - xi;
       const dy = ys[j] - yi;
@@ -563,9 +655,19 @@ function collisionPassDense(
       const d2 = dx * dx + dy * dy;
       if (d2 >= minD * minD) continue;
       if (d2 < 1e-12) {
-        xs[j] += minD * 0.01;
-        ys[j] += minD * 0.01;
-        graph.touchNode(ids[j]);
+        const fixedI0 = (flags[i] & NodeFlag.Fixed) !== 0;
+        const fixedJ0 = (flags[j] & NodeFlag.Fixed) !== 0;
+        if (fixedI0 && fixedJ0) continue;
+        // Never move a fixed node: nudge the free partner instead.
+        if (fixedJ0) {
+          xs[i] -= minD * 0.01;
+          ys[i] -= minD * 0.01;
+          graph.touchNode(ids[i]);
+        } else {
+          xs[j] += minD * 0.01;
+          ys[j] += minD * 0.01;
+          graph.touchNode(ids[j]);
+        }
         resolved++;
         continue;
       }
@@ -579,158 +681,61 @@ function collisionPassDense(
       const fixedI = (flags[i] & NodeFlag.Fixed) !== 0;
       const fixedJ = (flags[j] & NodeFlag.Fixed) !== 0;
       if (fixedI && fixedJ) continue;
-      const wi = fixedI ? 0 : fixedJ ? 1 : 0.5;
-      const wj = fixedJ ? 0 : fixedI ? 1 : 0.5;
-      if (wi !== 0) {
-        xs[i] -= ux * overlap * wi;
-        ys[i] -= uy * overlap * wi;
-        graph.touchNode(ids[i]);
-        if (movedInto && movedState) movedInto[movedState.count++] = i;
-      }
-      if (wj !== 0) {
-        xs[j] += ux * overlap * wj;
-        ys[j] += uy * overlap * wj;
-        graph.touchNode(ids[j]);
-        if (movedInto && movedState) movedInto[movedState.count++] = j;
-      }
-      resolved++;
-    }
-  }
-  return resolved;
-}
-
-function collisionPassWithIndex(
-  graph: Graph,
-  hash: InstanceType<typeof spatialModule.SpatialHash>,
-  padding: number,
-  pad: number,
-  scratch: { items: number[]; clear(): void; size: number },
-  box: { minX: number; minY: number; maxX: number; maxY: number }
-): number {
-  const n = graph.nodeCount;
-  const xs = graph.xArray();
-  const ys = graph.yArray();
-  const radius = graph.radiusArray();
-  const flags = graph.flagsArray();
-  const ids = graph.nodeIdArray();
-  let resolved = 0;
-  for (let i = 0; i < n; i++) {
-    box.minX = xs[i] - pad;
-    box.minY = ys[i] - pad;
-    box.maxX = xs[i] + pad;
-    box.maxY = ys[i] + pad;
-    hash.query(box, scratch as never);
-    const idI = ids[i];
-    for (const otherId of scratch.items) {
-      if (otherId === idI) continue;
-      const j = graph.nodeSlotIndex(otherId);
-      if (j <= i) continue;
-      const dx = xs[j] - xs[i];
-      const dy = ys[j] - ys[i];
-      const minD = radius[i] + radius[j] + padding;
-      const d2 = dx * dx + dy * dy;
-      if (d2 >= minD * minD) continue;
-      if (d2 < 1e-12) {
-        xs[j] += minD * 0.01;
-        ys[j] += minD * 0.01;
-        graph.touchNode(ids[j]);
+      if (fixedI || fixedJ) {
+        // Free-vs-fixed: accumulate the escape direction and apply it once after
+        // the scan (Jacobi). Sequential application made a free node between fixed
+        // circles cycle instead of escaping.
+        if (fixedJ) {
+          fixedAccX[i] -= ux * overlap;
+          fixedAccY[i] -= uy * overlap;
+        } else {
+          fixedAccX[j] += ux * overlap;
+          fixedAccY[j] += uy * overlap;
+        }
         resolved++;
         continue;
       }
-      const d = Math.sqrt(d2);
-      const overlap = minD - d;
-      const ux = dx / d;
-      const uy = dy / d;
-      const fixedI = (flags[i] & NodeFlag.Fixed) !== 0;
-      const fixedJ = (flags[j] & NodeFlag.Fixed) !== 0;
-      if (fixedI && fixedJ) continue;
-      const wi = fixedI ? 0 : fixedJ ? 1 : 0.5;
-      const wj = fixedJ ? 0 : fixedI ? 1 : 0.5;
-      xs[i] -= ux * overlap * wi;
-      ys[i] -= uy * overlap * wi;
-      xs[j] += ux * overlap * wj;
-      ys[j] += uy * overlap * wj;
-      if (!fixedI) graph.touchNode(ids[i]);
-      if (!fixedJ) graph.touchNode(ids[j]);
-      resolved++;
-    }
-  }
-  return resolved;
-}
-
-function collisionPass(graph: Graph, padding: number): number {
-  const { SpatialHash, ScratchSet } = spatialModule;
-  const n = graph.nodeCount;
-  if (n < 2) return 0;
-  const xs = graph.xArray();
-  const ys = graph.yArray();
-  const radius = graph.radiusArray();
-  const flags = graph.flagsArray();
-  const ids = graph.nodeIdArray();
-
-  let maxR = 0;
-  for (let i = 0; i < n; i++) if (radius[i] > maxR) maxR = radius[i];
-  const cellSize = Math.max(4, maxR * 2 + padding);
-  const hash = new SpatialHash({ cellSize });
-  for (let i = 0; i < n; i++) {
-    hash.insert(ids[i], {
-      minX: xs[i] - radius[i],
-      minY: ys[i] - radius[i],
-      maxX: xs[i] + radius[i],
-      maxY: ys[i] + radius[i],
-    });
-  }
-  hash.reindex();
-
-  const scratch = new ScratchSet();
-  const box = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
-  let resolved = 0;
-  for (let i = 0; i < n; i++) {
-    // Query a box large enough to contain any possible overlap partner.
-    box.minX = xs[i] - (radius[i] + maxR + padding);
-    box.minY = ys[i] - (radius[i] + maxR + padding);
-    box.maxX = xs[i] + (radius[i] + maxR + padding);
-    box.maxY = ys[i] + (radius[i] + maxR + padding);
-    hash.query(box, scratch);
-    const idI = ids[i];
-    for (const otherId of scratch.items) {
-      if (otherId === idI) continue;
-      const j = graph.nodeSlotIndex(otherId);
-      // Each pair once: process only when this is the lower slot index.
-      if (j <= i) continue;
-      const dx = xs[j] - xs[i];
-      const dy = ys[j] - ys[i];
-      const minD = radius[i] + radius[j] + padding;
-      const d2 = dx * dx + dy * dy;
-      if (d2 >= minD * minD) continue;
-      if (d2 < 1e-12) {
-        // Deterministic nudge for perfectly coincident nodes.
-        xs[j] += minD * 0.01;
-        ys[j] += minD * 0.01;
-        graph.touchNode(ids[j]);
-        resolved++;
-        continue;
+      // Free-vs-free: symmetric immediate projection.
+      xs[i] -= ux * overlap * 0.5;
+      ys[i] -= uy * overlap * 0.5;
+      xs[j] += ux * overlap * 0.5;
+      ys[j] += uy * overlap * 0.5;
+      graph.touchNode(ids[i]);
+      graph.touchNode(ids[j]);
+      if (recordMoved) {
+        const ms = movedSeen!;
+        if (ms[i] !== moveStamp) {
+          ms[i] = moveStamp;
+          movedInto![movedState!.count++] = i;
+        }
+        if (ms[j] !== moveStamp) {
+          ms[j] = moveStamp;
+          movedInto![movedState!.count++] = j;
+        }
       }
-      const d = Math.sqrt(d2);
-      const overlap = minD - d;
-      const ux = dx / d;
-      const uy = dy / d;
-      const fixedI = (flags[i] & NodeFlag.Fixed) !== 0;
-      const fixedJ = (flags[j] & NodeFlag.Fixed) !== 0;
-      if (fixedI && fixedJ) continue;
-      const wi = fixedI ? 0 : fixedJ ? 1 : 0.5;
-      const wj = fixedJ ? 0 : fixedI ? 1 : 0.5;
-      xs[i] -= ux * overlap * wi;
-      ys[i] -= uy * overlap * wi;
-      xs[j] += ux * overlap * wj;
-      ys[j] += uy * overlap * wj;
-      if (!fixedI) graph.touchNode(ids[i]);
-      if (!fixedJ) graph.touchNode(ids[j]);
       resolved++;
+    }
+  }
+  // Apply the accumulated free-vs-fixed escapes once per pass.
+  for (let i = 0; i < n; i++) {
+    const ax = fixedAccX[i];
+    const ay = fixedAccY[i];
+    if (ax === 0 && ay === 0) continue;
+    xs[i] += ax;
+    ys[i] += ay;
+    graph.touchNode(ids[i]);
+    if (recordMoved) {
+      const ms = movedSeen!;
+      if (ms[i] !== moveStamp) {
+        ms[i] = moveStamp;
+        movedInto![movedState!.count++] = i;
+      }
     }
   }
   return resolved;
 }
+
+
 
 /** Older O(n^2) reference implementation, retained for correctness cross-checks. */
 export function applyCollisionsBruteForce(graph: Graph, padding: number, maxPasses = 16): number {

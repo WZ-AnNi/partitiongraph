@@ -31,14 +31,8 @@ export const COLLISION_CANDIDATES_ENTRY_POINT = "collision_candidates";
 export const FORCE_SIMULATION_PIPELINE_KEY = "force-simulation";
 export const COLLISION_CANDIDATES_PIPELINE_KEY = "collision-candidates";
 
-/** Workgroup size: 64 threads balances occupancy against tail waste. */
-export const FORCE_WORKGROUP_SIZE = 64;
-
 /** Uniform block for `force_step`, as 32-bit words (8 x f32/u32, padded to 32 bytes). */
 export const FORCE_PARAMS_FLOATS = 16;
-
-/** Uniform block for `collision_candidates`. */
-export const COLLISION_PARAMS_FLOATS = 4;
 
 export const FORCE_SIMULATION_WGSL = /* wgsl */ `
 struct ForceParams {

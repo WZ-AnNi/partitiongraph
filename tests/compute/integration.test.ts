@@ -59,7 +59,7 @@ describe("compute integration in the engine", () => {
     );
     // If WASM is unavailable in this environment the scheduler routes to TypeScript,
     // which is also a correct outcome; assert only that we never get a wrong answer.
-    expect(["wasm", "typescript"]).toContain(res.backend);
+    expect(["wasm-simd", "typescript"]).toContain(res.backend);
     expect(res.value === "wasm-result" || res.value === "inline-result").toBe(true);
   });
 
@@ -82,7 +82,7 @@ describe("compute integration in the engine", () => {
 
     // A verification failure must be sticky: the backend is never used again for
     // that kernel, because publishing wrong geometry is worse than being slow.
-    integration.recordVerification("wasm", "force-simulation", false);
+    integration.recordVerification("wasm-simd", "force-simulation", false);
     expect(integration.stats().verificationFailures).toBe(1);
 
     let acceleratedCalled = false;

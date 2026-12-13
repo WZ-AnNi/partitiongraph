@@ -123,12 +123,10 @@ export interface ValidationResult {
   readonly pairsChecked: number;
 }
 
-export type SolverStatus = "converged" | "iteration-limit" | "timeout" | "infeasible";
+export type SolverStatus = "converged" | "iteration-limit" | "infeasible";
 
 export interface SolverOptions {
   readonly maxIterations?: number;
-  /** Wall-clock budget in milliseconds. */
-  readonly timeBudgetMs?: number;
   /** Convergence threshold on total positional correction. */
   readonly tolerance?: number;
   /** Only refine this subset (incremental solving). */

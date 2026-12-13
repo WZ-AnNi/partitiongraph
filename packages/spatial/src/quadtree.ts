@@ -88,22 +88,13 @@ export class Quadtree {
       current = child;
     }
     current.items.push(slot);
-    // Split only leaves that still overflow. `split` redistributes the node's own
-    // items into its children and keeps the ones that straddle a quadrant
-    // boundary, so this never recurses into the same node again.
-    if (current.items.length > this.maxItems && current.depth < this.maxDepth) {
+    // Split ONLY a leaf. The descent above stops at an interior node when the item
+    // straddles a quadrant boundary; that item belongs in the interior node's own
+    // list. Calling split() there would install a fresh children array and orphan
+    // every slot already stored below it -- the quadtree silently lost subtrees
+    // (defect NEW-01: 29 inserted items, query returned 4).
+    if (!current.children && current.items.length > this.maxItems && current.depth < this.maxDepth) {
       this.split(current);
-      // Items that straddle a boundary stay in `current`; items that moved into a
-      // child may now overflow that child, so push them down one more level.
-      const overflowed = current.items;
-      if (overflowed.length > this.maxItems && current.children) {
-        const moved = overflowed.splice(0, overflowed.length);
-        for (const s of moved) {
-          const child = this.childFor(current, s);
-          if (child) this.insertInto(child, s);
-          else current.items.push(s);
-        }
-      }
     }
   }
 

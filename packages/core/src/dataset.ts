@@ -90,6 +90,11 @@ export function normalizeSpec(spec: DatasetSpec): Required<Omit<DatasetSpec, "sc
 }
 
 /** Generate a full, deterministic dataset. */
+/** Convenience: generate straight from a named scale. Documented in docs/api.md. */
+export function generateScale(scale: DatasetScale, seed: number): Dataset {
+  return generateDataset(scaleSpec(scale, seed));
+}
+
 export function generateDataset(spec: DatasetSpec): Dataset {
   const s = normalizeSpec(spec);
   const rng = new Rng(s.seed);
@@ -229,11 +234,6 @@ export function digestSpec(s: ReturnType<typeof normalizeSpec>): string {
     `k${s.clusterSpread.toFixed(2)}`,
     `r${s.crossClusterEdgeRatio.toFixed(3)}`,
   ].join("-");
-}
-
-/** Convenience: generate straight from a named scale. */
-export function generateScale(scale: DatasetScale, seed: number): Dataset {
-  return generateDataset(scaleSpec(scale, seed));
 }
 
 /**

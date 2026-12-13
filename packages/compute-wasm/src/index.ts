@@ -47,26 +47,23 @@ import { STATUS, WasmArena, loadWasm, type WasmExports } from "./wasm-runtime.js
  *
  * ## Determinism
  *
- * A scalar WASM build evaluates the same operations in the same order as the
- * TypeScript reference, so its output is bit-identical. The SIMD build reassociates
- * float additions and is therefore NOT bit-identical; it is validated against the
- * reference with a declared tolerance instead.
+ * Only the wasm SIMD artifact is shipped. The bubble-field kernel reassociates
+ * float additions, so it is validated against the TypeScript reference with a
+ * declared tolerance instead of bit-exactness; the other kernels are exact.
  */
 export class WasmBackend implements ComputeBackend {
   readonly capabilities: BackendCapabilities;
   private exports: WasmExports | null = null;
   private arena: WasmArena | null = null;
-  private readonly simdRequested: boolean;
   private readonly kernelList: readonly KernelName[];
   private lastUploadBytes = 0;
   private lastReadbackBytes = 0;
   private lastUploadMs = 0;
   private lastReadbackMs = 0;
 
-  private readonly artifactOverride?: string | URL;
+  private readonly artifactOverride?: string | URL | undefined;
 
-  constructor(options: { readonly simd?: boolean; readonly wasmPath?: string | URL } = {}) {
-    this.simdRequested = options.simd === true;
+  constructor(options: { readonly wasmPath?: string | URL | undefined } = {}) {
     this.artifactOverride = options.wasmPath;
     // quadtree-build is intentionally absent: its data-dependent node count does not
     // fit the bump-arena "reserve up front" contract, and the pointer-chasing build is
@@ -85,7 +82,7 @@ export class WasmBackend implements ComputeBackend {
       "vector-ops-batch",
     ];
     this.capabilities = {
-      kind: this.simdRequested ? "wasm-simd" : "wasm",
+      kind: "wasm-simd",
       // Optimistically available; init() corrects this with the real reason.
       available: true,
       parallelism: 1,
@@ -95,7 +92,7 @@ export class WasmBackend implements ComputeBackend {
       // One memcpy in, one slice out per dispatch: real, measurable, and small
       // relative to a GPU round trip (which is what this flag distinguishes).
       transferCostly: false,
-      deterministic: !this.simdRequested,
+      deterministic: false,
       kernels: this.kernelList,
     };
   }
@@ -121,7 +118,7 @@ export class WasmBackend implements ComputeBackend {
 
   async init(): Promise<DispatchResult<void>> {
     const started = now();
-    const load = await loadWasm({ simd: this.simdRequested, wasmPath: this.artifactOverride });
+    const load = await loadWasm({ wasmPath: this.artifactOverride });
     if (!load.ok || !load.exports) {
       setUnavailable(this.capabilities, load.reason ?? "WASM unavailable");
       return {
@@ -131,10 +128,10 @@ export class WasmBackend implements ComputeBackend {
         backend: this.capabilities.kind,
       };
     }
-    if (this.simdRequested && !load.simd) {
-      // Asked for SIMD but the artifact is scalar: refuse rather than silently
-      // running a different implementation than the caller selected.
-      const message = "SIMD backend requested but the built artifact is scalar; rebuild with the simd feature";
+    if (!load.simd) {
+      // The package only ships the SIMD artifact; a scalar module means a stale or
+      // hand-built artifact, so refuse rather than silently running different math.
+      const message = "the loaded WASM artifact is not a SIMD build; rebuild it with node build.mjs";
       setUnavailable(this.capabilities, message);
       return { ok: false, error: { code: "unavailable", message }, elapsedMs: now() - started, backend: this.capabilities.kind };
     }
@@ -272,7 +269,7 @@ export class WasmBackend implements ComputeBackend {
     const maxPairs = Math.max(1, bound);
     const pPairs = r.arena.alloc(maxPairs * 8);
 
-    // NOTE the ABI asymmetry (documented in docs/wasm-backend.md): this kernel
+    // NOTE the ABI asymmetry (documented in docs/api.md §9): this kernel
     // returns the PAIR COUNT on success, not STATUS_OK, because the count is the
     // thing the caller needs. Only negative values are status codes.
     const status = r.exports.pg_collision_candidates(n, pX, pY, pRad, input.cellSize, input.padding, pPairs, maxPairs);
@@ -314,9 +311,8 @@ export class WasmBackend implements ComputeBackend {
     this.lastUploadMs = now() - upStart;
     this.lastUploadBytes = vertexCount * 8 + ringCount * 4 + pairCount * 8;
 
-    const useSimd = this.simdRequested ? 1 : 0;
     const status = r.exports.pg_polygon_distance_batch(
-      pVerts, vertexCount, pSizes, ringCount, pPairs, pairCount, pOut, useSimd
+      pVerts, vertexCount, pSizes, ringCount, pPairs, pairCount, pOut
     );
     const failed = this.statusToResult<PolygonDistanceBatchOutput>(status, started);
     if (failed) return failed;
@@ -362,7 +358,7 @@ export class WasmBackend implements ComputeBackend {
     const status = r.exports.pg_bubble_field(
       n, pX, pY, pW, input.cols, input.rows,
       input.originX, input.originY, input.stepX, input.stepY, input.sigma, input.cutoff,
-      pOut, pPeak, this.simdRequested ? 1 : 0
+      pOut, pPeak
     );
     const failed = this.statusToResult<BubbleFieldOutput>(status, started);
     if (failed) return failed;
@@ -476,7 +472,7 @@ export class WasmBackend implements ComputeBackend {
       ok: false,
       error: { code: "unsupported-kernel", message: `not implemented in the wasm backend: ${kernel}` },
       elapsedMs: 0,
-      backend: "wasm",
+      backend: "wasm-simd",
     };
   }
   async polygonIntersectionBatch(
@@ -668,12 +664,7 @@ function now(): number {
 export { loadWasm, simdSupported, STATUS, EXPECTED_ABI_VERSION } from "./wasm-runtime.js";
 export type { WasmExports, WasmLoadResult } from "./wasm-runtime.js";
 
-/** Factory mirroring the other backends. */
-export function createWasmBackend(options: { readonly wasmPath?: string | URL } = {}): WasmBackend {
+/** Factory mirroring the other backends. The backend is always the SIMD build. */
+export function createWasmSimdBackend(options: { readonly wasmPath?: string | URL | undefined } = {}): WasmBackend {
   return new WasmBackend(options);
-}
-
-/** SIMD variant factory; refuses to init when the built artifact is scalar. */
-export function createWasmSimdBackend(options: { readonly wasmPath?: string | URL } = {}): WasmBackend {
-  return new WasmBackend({ simd: true, wasmPath: options.wasmPath });
 }

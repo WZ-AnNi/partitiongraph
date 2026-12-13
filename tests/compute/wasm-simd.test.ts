@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TypeScriptBackend, makeFixtures } from "@partitiongraph/compute";
-import { createWasmBackend, createWasmSimdBackend, simdSupported, loadWasm } from "@partitiongraph/compute-wasm";
+import { createWasmSimdBackend, simdSupported, loadWasm } from "@partitiongraph/compute-wasm";
 
 /**
  * SIMD backend + cross-backend integrity tests.
@@ -13,9 +13,8 @@ import { createWasmBackend, createWasmSimdBackend, simdSupported, loadWasm } fro
 /**
  * The SIMD backend's declared tolerance.
  *
- * The scalar backend is bit-identical to TypeScript (it reproduces the reference's
- * f64-locals / f32-stores arithmetic), so its tolerance is zero. The SIMD
- * intake path is different in exactly one kernel: the bubble-field splat accumulates
+ * Only the SIMD artifact is shipped. Its intake path differs from the reference
+ * in exactly one kernel: the bubble-field splat accumulates
  * in f32x4 lanes, so its per-cell sums are associated differently and its
  * transcendental calls take f32 arguments. Measured divergence on the standard
  * fixture is 1.9e-5 absolute on values of magnitude ~14, i.e. ~1.3e-6 relative.
@@ -42,20 +41,24 @@ describe("SIMD detection", () => {
     // assert it so a regression in the probe is caught rather than silently
     // disabling the SIMD backend on every machine.
     expect(engineSimd).toBe(true);
-    const load = await loadWasm({ simd: true });
+    const load = await loadWasm();
     expect(load.ok, load.reason ?? "").toBe(true);
     if (load.ok) expect(load.simd).toBe(true);
   });
 
-  it("reports the scalar artifact as scalar", async () => {
-    const load = await loadWasm({ simd: false });
-    expect(load.ok, load.reason ?? "").toBe(true);
-    if (load.ok) expect(load.simd).toBe(false);
+  it("refuses a non-SIMD artifact instead of running different math", async () => {
+    // The package ships exactly one artifact. A scalar module can only appear from a
+    // stale/hand build, and the backend must reject it rather than silently proceed.
+    const backend = createWasmSimdBackend();
+    const res = await backend.init();
+    expect(res.ok, res.ok ? "" : res.error.message).toBe(true);
+    expect(backend.capabilities.kind).toBe("wasm-simd");
+    await backend.dispose();
   });
 });
 
 describe("WASM SIMD backend", () => {
-  it("initialises with kind wasm-simd and advertises all six kernels", async () => {
+  it("initialises with kind wasm-simd and advertises all eleven kernels", async () => {
     const backend = createWasmSimdBackend();
     const res = await backend.init();
     expect(res.ok, res.ok ? "" : res.error.message).toBe(true);
@@ -115,13 +118,12 @@ describe("WASM SIMD backend", () => {
     await backend.dispose();
   });
 
-  it("agrees with the scalar artifact on collision pairs IN ORDER", async () => {
-    const scalar = createWasmBackend();
+  it("agrees with the TypeScript reference on collision pairs IN ORDER", async () => {
+    const reference = new TypeScriptBackend();
     const simd = createWasmSimdBackend();
-    await scalar.init();
     await simd.init();
     const f = makeFixtures(4242, 2000, 8);
-    const a = await scalar.collisionCandidates(f.collision);
+    const a = await reference.collisionCandidates(f.collision);
     const b = await simd.collisionCandidates(f.collision);
     expect(a.ok && b.ok).toBe(true);
     if (a.ok && b.ok) {
@@ -129,14 +131,13 @@ describe("WASM SIMD backend", () => {
       // Order matters, not just the set: downstream accumulation is order-sensitive.
       expect(Array.from(b.value.pairs)).toEqual(Array.from(a.value.pairs));
     }
-    await scalar.dispose();
     await simd.dispose();
   });
 });
 
 describe("WASM ABI conventions", () => {
   it("collision returns a pair COUNT, marching returns STATUS_OK + stats words", async () => {
-    const backend = createWasmBackend();
+    const backend = createWasmSimdBackend();
     await backend.init();
     const f = makeFixtures(11, 300, 4);
 
@@ -161,7 +162,7 @@ describe("WASM ABI conventions", () => {
   });
 
   it("bubble field does not accumulate across repeated calls", async () => {
-    const backend = createWasmBackend();
+    const backend = createWasmSimdBackend();
     await backend.init();
     const f = makeFixtures(5, 200, 3);
     const first = await backend.bubbleField(f.bubble);
@@ -180,7 +181,7 @@ describe("WASM ABI conventions", () => {
   });
 
   it("reports an actionable reason instead of throwing when the artifact is missing", async () => {
-    const backend = createWasmBackend({ wasmPath: "E:/nonexistent/definitely-not-here.wasm" });
+    const backend = createWasmSimdBackend({ wasmPath: "E:/nonexistent/definitely-not-here.wasm" });
     const res = await backend.init();
     expect(res.ok).toBe(false);
     if (!res.ok) {
@@ -193,7 +194,7 @@ describe("WASM ABI conventions", () => {
   });
 
   it("returns unavailable (not a throw) when used before init on a bad artifact", async () => {
-    const backend = createWasmBackend({ wasmPath: "E:/nonexistent/nope.wasm" });
+    const backend = createWasmSimdBackend({ wasmPath: "E:/nonexistent/nope.wasm" });
     const f = makeFixtures(1, 50, 2);
     const res = await backend.collisionCandidates(f.collision);
     expect(res.ok).toBe(false);
@@ -204,9 +205,8 @@ describe("WASM ABI conventions", () => {
 describe("libm parity (Rust wasm libm vs V8 Math)", () => {
   it("exp and hypot agree bit-for-bit with Math.exp and Math.hypot", async () => {
     // The kernels call exp (bubble field) and hypot (force springs, distance
-    // pruning). If Rust's wasm libm disagreed with V8's fdlibm by even one ulp the
-    // scalar backend would not be bit-identical, so this is asserted directly
-    // rather than inferred from a tolerance.
+    // pruning). A libm disagreement would perturb both the exact kernels and the
+    // bubble-field tolerance, so it is asserted directly.
     const res = await fetchProbe();
     let expChecked = 0;
     let hypotChecked = 0;
@@ -234,9 +234,9 @@ describe("libm parity (Rust wasm libm vs V8 Math)", () => {
 
 /** Load a probe-only view of the artifact (exp/hypot entry points). */
 async function fetchProbe() {
-  const load = await loadWasm({ simd: false });
+  const load = await loadWasm();
   if (!load.ok || !load.exports) {
-    throw new Error("probe requires the scalar artifact: " + (load.reason ?? "unknown"));
+    throw new Error("probe requires the SIMD artifact: " + (load.reason ?? "unknown"));
   }
   const e = load.exports;
   return {

@@ -41,6 +41,13 @@
         </section>
 
         <section>
+          <h2>Animation</h2>
+          <div class="button-row">
+            <button id="pause-animation">Pause</button>
+          </div>
+        </section>
+
+        <section>
           <h2>Compute backend</h2>
           <label>Backend <select id="compute-backend"></select></label>
           <div id="compute-env" class="compute-env"></div>
@@ -77,6 +84,7 @@
       </aside>
       <main id="stage">
         <div id="canvas-host"></div>
+        <div id="hover-readout" hidden></div>
         <div id="overlay-hint">Drag to pan · scroll to zoom · drag a node to move it</div>
         <div id="error-banner" hidden></div>
       </main>

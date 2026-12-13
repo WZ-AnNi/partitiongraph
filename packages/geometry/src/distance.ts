@@ -1,6 +1,5 @@
-import type { AABB } from "./aabb.js";
 import { aabbDistance } from "./aabb.js";
-import type { Polygon, Ring } from "./polygon.js";
+import type { Polygon } from "./polygon.js";
 import { boundsOfRing, pointInPolygon, pointOnRingBoundary, polygonBounds } from "./polygon.js";
 import {
   type Vec2,
@@ -10,31 +9,8 @@ import {
   sub,
 } from "./vector.js";
 
-/** Distance from a point to a segment. */
-export function pointSegmentDistance(p: Vec2, a: Vec2, b: Vec2): number {
-  return distance(p, closestPointOnSegment(p, a, b));
-}
-
 export function pointSegmentDistanceSq(p: Vec2, a: Vec2, b: Vec2): number {
   return distanceSq(p, closestPointOnSegment(p, a, b));
-}
-
-/** Minimum distance from a point to a ring boundary. */
-export function pointRingDistance(p: Vec2, ring: readonly Vec2[]): number {
-  const n = ring.length;
-  if (n === 0) return Infinity;
-  if (n === 1) return distance(p, ring[0]);
-  let best = Infinity;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const d = pointSegmentDistanceSq(p, ring[j], ring[i]);
-    if (d < best) best = d;
-  }
-  return Math.sqrt(best);
-}
-
-export function pointPolygonDistance(p: Vec2, poly: Polygon): number {
-  if (pointInPolygon(p, poly)) return 0;
-  return pointRingDistance(p, poly[0] ?? []);
 }
 
 /**
@@ -211,35 +187,60 @@ export function polygonPolygonDistance(a: Polygon, b: Polygon): PolygonDistanceR
   if (ringBoundariesCross(ra, rb)) {
     return { distance: 0, overlap: true, touching: false, contained: false };
   }
-  const aInB = pointInPolygon(ra[0], b);
-  const bInA = pointInPolygon(rb[0], a);
-  if (aInB && bInA) {
-    // Shared vertices only, e.g. identical polygons.
-    return { distance: 0, overlap: true, touching: false, contained: true };
+  // No boundary crossing. A vertex only proves interior overlap when it is
+  // STRICTLY inside the other ring: point-in-polygon counts boundary points as
+  // inside, so two rectangles sharing an edge looked "contained" and were reported
+  // as overlapping (invariant G11). Test every vertex, not just the first.
+  for (const p of ra) {
+    if (pointInPolygon(p, b) && !pointOnRingBoundary(p, rb)) {
+      return { distance: 0, overlap: true, touching: false, contained: true };
+    }
   }
-  if (aInB || bInA) {
+  for (const p of rb) {
+    if (pointInPolygon(p, a) && !pointOnRingBoundary(p, ra)) {
+      return { distance: 0, overlap: true, touching: false, contained: true };
+    }
+  }
+  // No strictly-inside vertex and no crossing: the interiors are disjoint
+  // (touching) or the rings are identical. Identical rings have no strictly-inside
+  // vertex (every vertex lies on the other boundary), so distinguish them with an
+  // interior point: the area centroid, accepted only when it is strictly inside
+  // BOTH rings (a concave ring's centroid may fall outside it).
+  const ca = ringCentroid(ra);
+  if (
+    pointInPolygon(ca, a) &&
+    !pointOnRingBoundary(ca, ra) &&
+    pointInPolygon(ca, b) &&
+    !pointOnRingBoundary(ca, rb)
+  ) {
     return { distance: 0, overlap: true, touching: false, contained: true };
   }
   const d = ringRingDistance(ra, rb);
-  return { distance: d, overlap: d === 0 && false, touching: d === 0, contained: false };
+  return { distance: d, overlap: false, touching: d === 0, contained: false };
 }
 
-/** Squared distance helper shared by validators. */
-export function distanceSquaredToRing(p: Vec2, ring: readonly Vec2[]): number {
-  const n = ring.length;
-  let best = Infinity;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const d = pointSegmentDistanceSq(p, ring[j], ring[i]);
-    if (d < best) best = d;
+/** Area-weighted centroid of a ring (vertex average when the area is zero). */
+function ringCentroid(ring: readonly Vec2[]): Vec2 {
+  let area2 = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const cross = ring[j].x * ring[i].y - ring[i].x * ring[j].y;
+    area2 += cross;
+    cx += (ring[j].x + ring[i].x) * cross;
+    cy += (ring[j].y + ring[i].y) * cross;
   }
-  return best;
-}
-
-/** Whether `p` lies within `d` of the polygon (inside counts as 0). */
-export function pointWithinPolygon(p: Vec2, poly: Polygon, d: number): boolean {
-  if (pointInPolygon(p, poly)) return true;
-  if (pointOnRingBoundary(p, poly[0] ?? [], d)) return true;
-  return pointPolygonDistance(p, poly) <= d;
+  if (Math.abs(area2) > 1e-12) {
+    return { x: cx / (3 * area2), y: cy / (3 * area2) };
+  }
+  let sx = 0;
+  let sy = 0;
+  for (const p of ring) {
+    sx += p.x;
+    sy += p.y;
+  }
+  const n = Math.max(1, ring.length);
+  return { x: sx / n, y: sy / n };
 }
 
 /** Length of the shortest segment connecting the two rings, with witness points. */
@@ -306,14 +307,6 @@ export function closestPointsOnSegments(
   return { pa: best.pa, pb: best.pb, distance: Math.sqrt(best.d2) };
 }
 
-/** Distance from an AABB to a ring boundary. */
-export function ringAabbDistance(ring: readonly Vec2[], box: AABB): number {
-  const b = boundsOfRing(ring);
-  const d = aabbDistance(b, box);
-  return d;
-}
-
-export { ringRingDistance as minBoundaryDistance };
 /**
  * True when two polygons' interiors overlap (sharing area), ignoring mere
  * boundary contact. Implemented from the primitives above so callers never need
@@ -324,11 +317,3 @@ export function polygonsOverlap(a: Polygon, b: Polygon): boolean {
   return r.overlap;
 }
 
-/**
- * True when two polygons share at least one boundary point (distance 0) while
- * their interiors remain disjoint.
- */
-export function polygonsTouch(a: Polygon, b: Polygon): boolean {
-  const r = polygonPolygonDistance(a, b);
-  return r.touching && !r.overlap;
-}

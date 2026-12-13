@@ -58,7 +58,6 @@ export default defineConfig({
       // Optional backends point at their build when present, otherwise at a stub
       // module that throws a precise "not built" error at use time.
       "@partitiongraph/renderer-sigma": optionalDist("renderer-sigma"),
-      "@partitiongraph/renderer-g6": optionalDist("renderer-g6"),
       "@partitiongraph/renderer-pixi": optionalDist("renderer-pixi"),
     },
   },
@@ -78,7 +77,7 @@ export default defineConfig({
   // from the measured runs.
   optimizeDeps: {
     include: ["pixi.js"],
-    exclude: ["@antv/g6", "sigma", "graphology"],
+    exclude: ["sigma", "graphology"],
   },
   build: {
     outDir: "dist-browser",

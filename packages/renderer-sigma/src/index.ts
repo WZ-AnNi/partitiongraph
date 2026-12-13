@@ -3,6 +3,7 @@ import type Sigma from "sigma";
 
 import {
   BaseRendererAdapter,
+  NodeHoverTracker,
   now,
   type EdgeView,
   type GraphSnapshot,
@@ -112,6 +113,8 @@ export class SigmaAdapter extends BaseRendererAdapter {
   private overlayCtx: CanvasRenderingContext2D | null = null;
 
   private readonly hitGrid = new HitGrid(64);
+  /** Deduplicated hover state; emits only when the hovered node changes. */
+  private readonly hover = new NodeHoverTracker((id, x, y) => this.handlers.onNodeHover?.(id, x, y));
   /** Graph-space positions last mirrored into Graphology, keyed by node id. */
   private readonly mirrored = new Map<number, GraphPosition>();
   /** Latest core world positions, for hit testing and drag reporting. */
@@ -567,6 +570,18 @@ export class SigmaAdapter extends BaseRendererAdapter {
     instance.on("clickStage", ({ event }) => {
       const point = this.viewportEventToWorld(event);
       this.handlers.onNodeClick?.(null, point.x, point.y);
+    });
+
+    instance.on("enterNode", ({ node, event }) => {
+      const id = idOf(node);
+      if (id === null) return;
+      const point = this.viewportEventToWorld(event);
+      this.hover.update(id, point.x, point.y);
+    });
+
+    instance.on("leaveNode", ({ event }) => {
+      const point = this.viewportEventToWorld(event);
+      this.hover.clear(point.x, point.y);
     });
   }
 

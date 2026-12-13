@@ -28,7 +28,7 @@ import { fittingViewport } from "@partitiongraph/core";
  *  - collect samples and hand them to the metrics layer.
  *
  * The runner is backend-agnostic: it receives a `ScenarioRenderer` factory. That
- * is what lets the exact same core workload run behind Sigma, G6 and PixiJS.
+ * is what lets the exact same core workload run behind Sigma and PixiJS.
  */
 
 export interface RunnerOptions {

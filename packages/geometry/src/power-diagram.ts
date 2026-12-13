@@ -40,8 +40,6 @@ import type { Vec2 } from "./vector.js";
  *    cell's outer radius is smaller than the site-to-site distance (the bisector
  *    can no longer cut the cell).
  *  - **AABB rejection** of each candidate before constructing its half-plane.
- *  - **Incremental update** {@link updatePowerCells}: only the moved site and the
- *    sites whose cells reference it are recomputed.
  */
 
 /** A site: position plus power weight. Higher weight = larger cell. */
@@ -144,26 +142,6 @@ export function clipRingByPlane(ring: readonly Vec2[], plane: Plane): Ring {
     prevIn = curIn;
   }
   return out.length >= 3 ? dedupeRing(out) : [];
-}
-
-/** Distance from a point to a convex ring (0 inside). */
-function pointOutsideDistance(p: Vec2, ring: readonly Vec2[]): number {
-  // Cell rings are convex and CCW after construction; use the max of edge plane distances.
-  const n = ring.length;
-  let maxD = -Infinity;
-  for (let i = 0; i < n; i++) {
-    const a = ring[i];
-    const b = ring[(i + 1) % n];
-    const ex = b.x - a.x;
-    const ey = b.y - a.y;
-    const len = Math.hypot(ex, ey) || 1;
-    // Outward normal for CCW ring.
-    const nx = ey / len;
-    const ny = -ex / len;
-    const d = (p.x - a.x) * nx + (p.y - a.y) * ny;
-    if (d > maxD) maxD = d;
-  }
-  return Math.max(0, maxD);
 }
 
 /** Compute a single power cell given all sites. */
@@ -303,57 +281,4 @@ export function insetPowerCell(cell: PowerCell, delta: number): Ring {
   return dedupeRing(ring);
 }
 
-/**
- * Incremental update: recompute only the cells affected by moving sites.
- *
- * `moved` lists site ids whose position/weight changed. A cell must be
- * recomputed when its own site moved, or when one of the planes in its cell
- * belongs to a moved site (that plane is the only coupling). Cells that pass the
- * test keep their previous ring and are copied by reference.
- */
-export function updatePowerCells(
-  previous: PowerDiagram,
-  sites: readonly PowerSite[],
-  moved: readonly number[],
-  options: PowerDiagramOptions
-): PowerDiagram {
-  const movedSet = new Set(moved);
-  const cells: PowerCell[] = [];
-  const bySiteId = new Map<number, PowerCell>();
-  for (const s of sites) {
-    const prev = previous.bySiteId.get(s.id);
-    let reuse = prev !== undefined && !movedSet.has(s.id);
-    if (reuse && prev) {
-      // Planes only encode the partner's *geometry*; we cannot tell which site a
-      // plane came from, so recompute if any moved site is near enough to matter.
-      for (const m of moved) {
-        if (m === s.id) {
-          reuse = false;
-          break;
-        }
-        const other = sites.find((x) => x.id === m);
-        if (!other) continue;
-        const reach =
-          Math.hypot(other.x - s.x, other.y - s.y) * 0;
-        void reach;
-        // Conservative: if the moved site lies inside the cell's expanded bounds,
-        // its bisector may change the cell.
-        const b = prev.bounds;
-        const pad = 1;
-        if (
-          other.x >= b.minX - pad &&
-          other.x <= b.maxX + pad &&
-          other.y >= b.minY - pad &&
-          other.y <= b.maxY + pad
-        ) {
-          reuse = false;
-          break;
-        }
-      }
-    }
-    const cell = reuse && prev ? prev : computePowerCell(s, sites, options);
-    cells.push(cell);
-    bySiteId.set(s.id, cell);
-  }
-  return { cells, bySiteId };
-}
+

@@ -22,7 +22,7 @@ const root = resolve(__dirname, "..");
 
 function parseArgs(argv) {
   const args = {
-    backends: ["pixi", "sigma", "g6", "spiderweb", "mock"],
+    backends: ["pixi", "sigma", "spiderweb", "mock"],
     scales: ["small", "medium"],
     scenarios: ["static-render", "dynamic-layout", "drag", "region-update", "constraint-stress", "zoom-pan", "mixed-workload"],
     seed: 12345,

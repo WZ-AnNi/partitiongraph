@@ -119,7 +119,7 @@ export interface EdgeView {
   readonly source: NodeId;
   readonly target: NodeId;
   readonly weight: number;
-  readonly kind?: string;
+  readonly kind?: string | undefined;
   readonly data?: unknown;
 }
 
@@ -147,6 +147,13 @@ export class Graph {
 
   // --- Edges (adjacency in CSR, rebuilt lazily) ---
   edgeCount = 0;
+  /**
+   * Immutable edge views reused across snapshots. Node motion changes only node
+   * views; an edge add/remove invalidates this. At 15k edges this is the bulk of a
+   * snapshot's allocations, and the engine now snapshots once per frame to keep the
+   * published state fresh (invariant S10).
+   */
+  private cachedEdgeViews: EdgeView[] | null = null;
   private edgeIds: number[] = [];
   private edgeSource: number[] = [];
   private edgeTarget: number[] = [];
@@ -404,6 +411,7 @@ export class Graph {
     this.edgeWeight[slot] = init.weight ?? 1;
     this.edgeKind[slot] = init.kind;
     this.edgeData[slot] = init.data;
+    this.cachedEdgeViews = null;
     this.adjacencyDirty = true;
     this.dirtyEdges.add(id);
     this.structureDirty = true;
@@ -423,6 +431,7 @@ export class Graph {
   }
 
   private removeEdgeAt(slot: number): void {
+    this.cachedEdgeViews = null;
     const id = this.edgeIds[slot];
     const last = this.edgeCount - 1;
     if (slot !== last) {
@@ -789,16 +798,22 @@ export class Graph {
         data: this.nodeData[i],
       };
     }
-    const edges: EdgeView[] = new Array(this.edgeCount);
-    for (let i = 0; i < this.edgeCount; i++) {
-      edges[i] = {
-        id: this.edgeIds[i],
-        source: this.edgeSource[i],
-        target: this.edgeTarget[i],
-        weight: this.edgeWeight[i],
-        kind: this.edgeKind[i],
-        data: this.edgeData[i],
-      };
+    let edges: EdgeView[];
+    if (this.cachedEdgeViews) {
+      edges = this.cachedEdgeViews;
+    } else {
+      edges = new Array(this.edgeCount);
+      for (let i = 0; i < this.edgeCount; i++) {
+        edges[i] = {
+          id: this.edgeIds[i],
+          source: this.edgeSource[i],
+          target: this.edgeTarget[i],
+          weight: this.edgeWeight[i],
+          kind: this.edgeKind[i],
+          data: this.edgeData[i],
+        };
+      }
+      this.cachedEdgeViews = edges;
     }
     const clusters: ClusterState[] = [];
     for (let i = 0; i < this.clusterCount; i++) clusters.push(this.getCluster(this.clusterIds[i]));

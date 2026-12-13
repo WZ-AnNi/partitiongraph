@@ -40,9 +40,6 @@ export const BUBBLE_FIELD_WORKGROUP_Y = 8;
 /** Size of the `BubbleParams` uniform block in bytes (must stay a multiple of 16). */
 export const BUBBLE_FIELD_PARAMS_BYTES = 48;
 
-/** Size of one `BubbleNode` in the node storage buffer, in bytes. */
-export const BUBBLE_FIELD_NODE_STRIDE_BYTES = 16;
-
 /** Stable cache key for the compiled pipeline (shader revision + entry point). */
 export const BUBBLE_FIELD_PIPELINE_KEY = "bubble-field/v1/" + BUBBLE_FIELD_ENTRY_POINT;
 

@@ -143,10 +143,10 @@ export interface GpuDeviceLike {
 }
 
 export interface GpuAdapterInfoLike {
-  readonly vendor?: string;
-  readonly architecture?: string;
-  readonly device?: string;
-  readonly description?: string;
+  readonly vendor?: string | undefined;
+  readonly architecture?: string | undefined;
+  readonly device?: string | undefined;
+  readonly description?: string | undefined;
 }
 
 export interface GpuAdapterLike {
@@ -250,10 +250,6 @@ function bucketSize(byteSize: number): number {
   return 2 ** Math.ceil(Math.log2(aligned));
 }
 
-function now(): number {
-  return typeof performance !== "undefined" ? performance.now() : Date.now();
-}
-
 /**
  * Owns the GPU device and every long-lived GPU object derived from it.
  *
@@ -279,7 +275,7 @@ export class GpuDeviceManager {
   private reusedCount = 0;
   private readonly maxPooledBytes: number;
 
-  constructor(options: { readonly maxPooledBytes?: number } = {}) {
+  constructor(options: { readonly maxPooledBytes?: number | undefined } = {}) {
     this.maxPooledBytes = options.maxPooledBytes ?? DEFAULT_MAX_POOLED_BYTES;
   }
 
@@ -538,9 +534,3 @@ function describeLoss(info: GpuDeviceLostInfoLike): string {
   return `device lost (reason: ${reason}): ${message}`;
 }
 
-/** Convenience: time a block in milliseconds. */
-export function measureMs<T>(fn: () => T): { value: T; ms: number } {
-  const started = now();
-  const value = fn();
-  return { value, ms: now() - started };
-}

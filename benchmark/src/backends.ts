@@ -6,9 +6,9 @@ import { mockBackend } from "./mock-renderer.js";
 /**
  * Backend registry.
  *
- * Real browser backends (Sigma / G6 / PixiJS) are registered by the browser
+ * Real browser backends (Sigma / PixiJS) are registered by the browser
  * harness, which imports the adapter packages and supplies DOM containers. The
- * Node harness only registers the headless reference backend, because Sigma/G6/Pixi
+ * Node harness only registers the headless reference backend, because Sigma/Pixi
  * all require a real DOM + canvas/WebGL context.
  *
  * This split is deliberate and reported honestly: Node runs measure core cost;
@@ -29,15 +29,8 @@ export type BrowserBackendFactory = {
   create(engine: PartitionGraphEngine, ctx: BackendFactoryContext): Promise<ScenarioRenderer>;
 };
 
-export interface HarnessBackends {
-  readonly real: readonly BrowserBackendFactory[];
-  readonly mockOnly: boolean;
-}
-
 export function nodeBackends(): readonly BenchmarkBackend[] {
   return [mockBackend()];
 }
 
-export function backendNames(backends: readonly BenchmarkBackend[]): string[] {
-  return backends.map((b) => b.name);
-}
+

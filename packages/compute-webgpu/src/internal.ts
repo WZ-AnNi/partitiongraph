@@ -21,7 +21,6 @@ export {
   GPU_BUFFER_USAGE,
   GPU_MAP_MODE,
   getNavigatorGpu,
-  measureMs,
   readAdapterInfo,
 } from "./device.js";
 export type {
@@ -46,7 +45,6 @@ export type {
 
 export {
   BUBBLE_FIELD_ENTRY_POINT,
-  BUBBLE_FIELD_NODE_STRIDE_BYTES,
   BUBBLE_FIELD_PARAMS_BYTES,
   BUBBLE_FIELD_PIPELINE_KEY,
   BUBBLE_FIELD_WGSL,

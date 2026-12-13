@@ -4,6 +4,7 @@ import {
 } from "pixi.js";
 import {
   BaseRendererAdapter,
+  NodeHoverTracker,
   now,
   type RenderFrame,
   type RendererAdapter,
@@ -99,8 +100,6 @@ export class PixiAdapter extends BaseRendererAdapter {
 
   /** Hit grid validity: rebuild only when positions moved more than a threshold. */
   private gridDirty = true;
-  private lastGridZoom = 0;
-  private gridMaxRadius = 1;
 
   /** Most recent frame, so `renderNow()` can redraw without a new payload. */
   private lastFrame: RenderFrame | null = null;
@@ -116,8 +115,9 @@ export class PixiAdapter extends BaseRendererAdapter {
 
   /** Drag state (world coordinates are reported, never persisted). */
   private dragging: number | null = null;
-  private dragMoved = false;
   private panning = false;
+  /** Deduplicated hover state; emits only when the hovered node changes. */
+  private readonly hover = new NodeHoverTracker((id, x, y) => this.handlers.onNodeHover?.(id, x, y));
   /** Pointer currently captured for a drag/pan, if capture succeeded. */
   private capturedPointerId: number | null = null;
   private lastPointerX = 0;
@@ -161,7 +161,6 @@ export class PixiAdapter extends BaseRendererAdapter {
     const nodeId = this.hitTest(world.x, world.y);
     if (nodeId !== null) {
       this.dragging = nodeId;
-      this.dragMoved = false;
       this.handlers.onDragStart?.(nodeId, world.x, world.y);
       this.capturePointer(event.pointerId);
     } else {
@@ -177,7 +176,6 @@ export class PixiAdapter extends BaseRendererAdapter {
     const sy = event.clientY - rect.top;
     if (this.dragging !== null) {
       const world = this.screenToWorld(sx, sy);
-      this.dragMoved = true;
       this.handlers.onDragMove?.(this.dragging, world.x, world.y);
       this.lastPointerX = sx;
       this.lastPointerY = sy;
@@ -190,6 +188,8 @@ export class PixiAdapter extends BaseRendererAdapter {
       this.lastPointerY = sy;
       if (dx !== 0 || dy !== 0) this.applyUserViewport(panByScreenDelta(this.viewport, dx, dy));
     }
+    const world = this.screenToWorld(sx, sy);
+    this.hover.update(this.hitTest(world.x, world.y), world.x, world.y);
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
@@ -231,7 +231,7 @@ export class PixiAdapter extends BaseRendererAdapter {
     }
   }
 
-  private releasePointer(pointerId: number): void {
+  private releasePointer(_pointerId: number): void {
     if (!this.canvas?.releasePointerCapture) return;
     try {
       if (this.capturedPointerId !== null) this.canvas.releasePointerCapture(this.capturedPointerId);
@@ -243,6 +243,8 @@ export class PixiAdapter extends BaseRendererAdapter {
 
   private readonly onPointerLeave = (): void => {
     if (this.panning) this.panning = false;
+    const world = this.screenToWorld(this.lastPointerX, this.lastPointerY);
+    this.hover.clear(world.x, world.y);
   };
 
   private readonly onContextMenu = (event: MouseEvent): void => {
@@ -461,7 +463,6 @@ export class PixiAdapter extends BaseRendererAdapter {
     this.applyStageTransform();
     // A large zoom change makes the culling margin wrong, so refresh the grid.
     if (Math.abs(safeZoom(prev.zoom) - safeZoom(this.viewport.zoom)) > 1e-9) {
-      this.gridMaxRadius = Math.max(1e-3, 1 / safeZoom(this.viewport.zoom));
     }
   }
 
@@ -538,8 +539,6 @@ export class PixiAdapter extends BaseRendererAdapter {
     }
     const avg = this.nodeCount > 0 ? sum / this.nodeCount : 1;
     // Target ~4 nodes per cell: balances memory against scan length.
-    this.gridMaxRadius = maxR;
-    this.lastGridZoom = safeZoom(this.viewport.zoom);
     this.hitGrid.rebuild(
       this.geometry.nodeXs,
       this.geometry.nodeYs,

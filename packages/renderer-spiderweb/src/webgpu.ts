@@ -304,8 +304,6 @@ export class WebGpuBackend {
   /** Last uploaded edge topology generation (0 = never) and the slot that holds it. */
   private uploadedEdgeTopology = -1;
   private uploadedEdgeSlotGen = -1;
-  /** Outline geometry revision resident in the GPU buffer. */
-  private uploadedStrokeRevision = -1;
   /**
    * 2D viewport culling for the outline batch: scratch buffer + cache key.
    *
@@ -321,8 +319,6 @@ export class WebGpuBackend {
   private culledFill: Float32Array<ArrayBuffer> = new Float32Array(0);
   private culledFillVertexCount = 0;
   private fillCullKey = "";
-  /** Fill geometry revision resident in the GPU buffer. */
-  private uploadedFillRevision = -1;
 
   /** GPU timing via timestamp-query; null when the adapter/device lacks the feature. */
   private querySet: GPUQuerySet | null = null;
@@ -655,7 +651,6 @@ export class WebGpuBackend {
       // quarter of the buffer stale, which drew as detached ghost outlines.
       const view = new Float32Array(this.culledStroke.buffer as ArrayBuffer, 0, res.count * 8);
       this.device.queue.writeBuffer(strokeSlot.buffer, 0, view);
-      this.uploadedStrokeRevision = scene.strokeRevision;
     }
     // Effective instance count used by the draw call below.
     const strokeDrawCount = scene.strokeCount > 0 ? this.culledStrokeCount : 0;
@@ -692,7 +687,6 @@ export class WebGpuBackend {
       this.fillCullKey = fillCullKey;
       const view = new Float32Array(this.culledFill.buffer as ArrayBuffer, 0, this.culledFillVertexCount * 3);
       this.device.queue.writeBuffer(fillSlot.buffer, 0, view);
-      this.uploadedFillRevision = scene.fillRevision;
     }
     const fillDrawCount = fvTotal > 0 ? this.culledFillVertexCount : 0;
 
@@ -739,7 +733,7 @@ export class WebGpuBackend {
       const pass = encoder.beginComputePass({
         label: "spiderweb-prep",
         // Open the measured span at the start of the compute pass.
-        timestampWrites: timingPass ? { querySet: timingPass, beginningOfPassWriteIndex: 0 } : undefined,
+        ...(timingPass ? { timestampWrites: { querySet: timingPass, beginningOfPassWriteIndex: 0 } } : {}),
       });
       pass.setPipeline(this.prepPipeline);
       pass.setBindGroup(0, this.prepBind);
@@ -751,7 +745,7 @@ export class WebGpuBackend {
     const render = encoder.beginRenderPass({
       // Close the measured span at the end of the render pass, so the number covers
       // the real GPU work of the frame (compute + draws), not just CPU submit time.
-      timestampWrites: timingPass ? { querySet: timingPass, endOfPassWriteIndex: 1 } : undefined,
+      ...(timingPass ? { timestampWrites: { querySet: timingPass, endOfPassWriteIndex: 1 } } : {}),
       colorAttachments: [{
         view,
         clearValue: { r: background[0], g: background[1], b: background[2], a: background[3] },

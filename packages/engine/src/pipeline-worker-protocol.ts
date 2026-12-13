@@ -136,20 +136,3 @@ export function unpackPipelineInput(input: PackedPipelineInput): {
   };
 }
 
-/** Message handler used by both the browser Worker and a node worker_threads harness. */
-export async function handlePipelineRequest(
-  request: PipelineRequest,
-  run: (snapshot: ReturnType<typeof unpackPipelineInput>, options: PipelineOptions) => Promise<PipelineResult> | PipelineResult
-): Promise<PipelineResponse> {
-  const result = await run(unpackPipelineInput(request.input), request.options);
-  return {
-    id: request.id,
-    result,
-    regions: result.regions,
-    valid: result.valid,
-    validation: result.validation,
-    timings: result.timings,
-    solverStatus: result.solverStatus,
-    validRegionCount: result.validRegionCount,
-  };
-}

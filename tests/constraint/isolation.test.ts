@@ -2,11 +2,8 @@ import { describe, expect, it } from "vitest";
 import { buildEnvelopes, solveSeparation, validateRegions } from "@partitiongraph/constraint"
 import { validateRings } from "@partitiongraph/constraint/internal";
 import {
-  insetPowerCell,
   offsetRingVerified,
-  regularPolygon,
   rectangle,
-  ringRingDistance,
   findSelfIntersections,
   isSimpleRing,
   pointInPolygon,
@@ -278,7 +275,7 @@ describe("separation solver", () => {
   it("separates two overlapping regions", () => {
     const a = asRegion(1, rectangle(0, 0, 20, 20));
     const b = asRegion(2, rectangle(5, 0, 25, 20));
-    const res = solveSeparation([a, b], 4, { maxIterations: 256, timeBudgetMs: 200 });
+    const res = solveSeparation([a, b], 4, { maxIterations: 256 });
     expect(res.validation.valid).toBe(true);
     expect(res.moves.length).toBeGreaterThan(0);
     const moved = res.validation.minimumObservedSpacing;
@@ -292,7 +289,7 @@ describe("separation solver", () => {
       const gy = Math.floor(i / 5);
       regions.push(asRegion(i, rectangle(gx * 9, gy * 9, gx * 9 + 10, gy * 9 + 10)));
     }
-    const res = solveSeparation(regions, 3, { maxIterations: 200, timeBudgetMs: 400 });
+    const res = solveSeparation(regions, 3, { maxIterations: 200 });
     expect(res.validation.valid).toBe(true);
   });
 
@@ -304,11 +301,18 @@ describe("separation solver", () => {
     expect(res.valid).toBe(false);
   });
 
-  it("respects the time budget", () => {
+  it("bounds work by maxIterations, not by wall-clock time", () => {
+    // Wall-clock time budgets were removed from the solver entirely: stopping on
+    // elapsed time made the verdict depend on machine load (invariant S5b). The
+    // deterministic work bound is maxIterations, so repeated runs must agree.
     const regions: RegionGeometry[] = [];
     for (let i = 0; i < 60; i++) regions.push(asRegion(i, rectangle(0, 0, 10, 10)));
-    const res = solveSeparation(regions, 5, { maxIterations: 10000, timeBudgetMs: 20 });
-    expect(res.elapsedMs).toBeLessThan(500);
+    const tight = solveSeparation(regions, 5, { maxIterations: 100 });
+    const loose = solveSeparation(regions, 5, { maxIterations: 100 });
+    expect(tight.status).toBe(loose.status);
+    expect(tight.valid).toBe(loose.valid);
+    expect(tight.iterations).toBe(loose.iterations);
+    expect(tight.elapsedMs).toBeLessThan(5000);
   });
 
   it("returns converged only with a passing validator", () => {

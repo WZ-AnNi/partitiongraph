@@ -31,9 +31,10 @@ import { validateRegions } from "./validator.js";
  *
  * ## Failure is explicit
  *
- * If the loop exhausts its iteration or time budget while violations remain, the
- * status is `iteration-limit` / `timeout` and `valid: false`. If two regions are
- * nested, translation can never separate them, so the status is `infeasible`.
+ * If the loop exhausts its iteration budget while violations remain, the status is
+ * `iteration-limit` and `valid: false`. The solver never stops on wall-clock time:
+ * that would make the verdict depend on machine load. If two regions are nested,
+ * translation can never separate them, so the status is `infeasible`.
  * There is no code path that returns `converged` without a validator pass.
  */
 
@@ -70,7 +71,11 @@ export function solveSeparation(
 ): SeparationSolveResult {
   const startedAt = now();
   const maxIterations = options.maxIterations ?? 64;
-  const timeBudget = options.timeBudgetMs ?? 16;
+  // Deliberately no wall-clock cutoff. The engine guarantees "identical input =>
+  // identical geometry"; stopping on elapsed time makes the verdict depend on the
+  // machine and its load (invariant S5b measured converged/32/valid on a frozen
+  // clock versus timeout/1/invalid on a fast one, same inputs). Work is bounded by
+  // maxIterations instead, which is deterministic.
   // The convergence tolerance must be strictly tighter than the validator's
   // spacing tolerance, otherwise the solver can declare victory while leaving a
   // deficit the validator (correctly) rejects. Push every pair slightly PAST the
@@ -113,10 +118,6 @@ export function solveSeparation(
 
   for (let iter = 0; iter < maxIterations; iter++) {
     iterations = iter + 1;
-    if (now() - startedAt > timeBudget) {
-      status = "timeout";
-      break;
-    }
     let maxCorrection = 0;
     let moved = false;
 
@@ -190,12 +191,8 @@ export function solveSeparation(
         corrections++;
         if (push > maxCorrection) maxCorrection = push;
         moved = true;
-        if (now() - startedAt > timeBudget) {
-          status = "timeout";
-          break;
-        }
       }
-      if (status === "timeout" || status === "infeasible") break;
+      if (status === "infeasible") break;
     }
 
     if (status !== "converged") break;

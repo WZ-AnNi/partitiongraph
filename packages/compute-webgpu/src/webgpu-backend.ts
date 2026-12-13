@@ -84,7 +84,6 @@ import {
   packMisc,
   packPositions,
   packVelocities,
-  unpackForceResult,
   allocForceOut,
   unpackForceOut,
 } from "./force-host.js";
@@ -181,7 +180,7 @@ export interface BubbleFieldTimings {
 
 export interface WebGpuBackendOptions {
   /** Retained pooled-byte cap; defaults to the device manager's own default. */
-  readonly maxPooledBytes?: number;
+  readonly maxPooledBytes?: number | undefined;
   /** Inject a pre-configured manager (useful for tests); one is created otherwise. */
   readonly deviceManager?: GpuDeviceManager;
 }
@@ -202,7 +201,6 @@ export class WebGpuBackend implements ComputeBackend {
   private readonly manager: GpuDeviceManager;
   private initPromise: Promise<DispatchResult<void>> | null = null;
   private lastTimingsValue: BubbleFieldTimings | null = null;
-  private lastUnavailableReason: string | null = null;
   private adapterInfoValue: GpuAdapterInfoLike = {};
 
   constructor(options: WebGpuBackendOptions = {}) {
@@ -301,7 +299,6 @@ export class WebGpuBackend implements ComputeBackend {
     const started = now();
     const result = await this.manager.init();
     if (!result.ok) {
-      this.lastUnavailableReason = result.message;
       this.initPromise = null;
       return {
         ok: false,

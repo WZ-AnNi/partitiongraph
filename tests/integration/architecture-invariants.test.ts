@@ -102,7 +102,7 @@ describe("renderer adapters implement the contract", () => {
   ];
 
   it("every adapter source exposes the full adapter surface", () => {
-    for (const pkg of ["renderer-sigma", "renderer-g6", "renderer-pixi"]) {
+    for (const pkg of ["renderer-sigma", "renderer-pixi"]) {
       const indexFile = resolve(ROOT, "packages", pkg, "src", "index.ts");
       if (!existsSync(indexFile)) continue;
       const src = readFileSync(indexFile, "utf8");
@@ -130,7 +130,7 @@ describe("renderer adapters implement the contract", () => {
       "assignNodeToCluster",
       "setClusterTarget",
     ];
-    for (const pkg of ["renderer-sigma", "renderer-g6", "renderer-pixi"]) {
+    for (const pkg of ["renderer-sigma", "renderer-pixi"]) {
       for (const file of walk(resolve(ROOT, "packages", pkg, "src"))) {
         const src = readFileSync(file, "utf8");
         for (const m of MUTATORS) {
@@ -147,10 +147,7 @@ describe("documentation deliverables exist", () => {
   it("all required docs and entry points are present", () => {
     const required = [
       "README.md",
-      "docs/architecture.md",
-      "docs/geometry.md",
       "docs/api.md",
-      "docs/performance.md",
       "benchmark/src/runner.ts",
       "benchmark/src/report.ts",
       "benchmark/src/scenarios.ts",

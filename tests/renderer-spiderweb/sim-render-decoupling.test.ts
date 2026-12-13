@@ -10,7 +10,7 @@ import { generateDataset, DATASET_SCALES } from "@partitiongraph/core";
  * a worker ticks the engine and streams packed frames while the main thread's rAF loop
  * stays responsive. NOTE: this test measures the rAF loop and frame streaming, NOT an
  * actual draw call. Real renderer throughput is measured separately in
- * docs/performance.md section 6.0 (20k static render = 2.27 ms = 440 fps on real GPU).
+ * the performance notes in docs/api.md (20k static render = 2.27 ms = 440 fps on real GPU).
  * a worker ticks the engine and streams packed frames; the main thread runs a 60Hz
  * rAF render loop that never waits for the simulation.
  */

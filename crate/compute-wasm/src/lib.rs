@@ -35,15 +35,12 @@
 //! control path.
 
 mod arena;
-mod bubble;
 mod collision;
-mod distance;
 mod forces;
 mod marching;
 mod projection;
 mod extra;
 
-#[cfg(feature = "simd")]
 mod simd;
 
 pub use arena::*;
@@ -56,24 +53,20 @@ pub const STATUS_BAD_ARGUMENT: i32 = -3;
 pub const STATUS_OUTPUT_TOO_SMALL: i32 = -4;
 
 /// ABI version; the TS loader refuses an artifact whose version differs.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 #[no_mangle]
 pub extern "C" fn pg_abi_version() -> u32 {
     ABI_VERSION
 }
 
-/// 1 = this artifact was built with the `simd` cargo feature, 0 = scalar build.
+/// 1 = this is the SIMD artifact.
 ///
-/// This reports what the ARTIFACT was compiled with, not what the engine supports;
-/// the loader combines it with its own `simdSupported()` probe.
+/// The scalar build was removed, so this is always 1; the loader still checks it so
+/// a stale or hand-built module is rejected instead of running different math.
 #[no_mangle]
 pub extern "C" fn pg_simd_kind() -> u32 {
-    if cfg!(feature = "simd") {
-        1
-    } else {
-        0
-    }
+    1
 }
 
 // ---------------------------------------------------------------------------
@@ -200,8 +193,7 @@ pub extern "C" fn pg_collision_candidates(
 // polygon-distance-batch
 // ---------------------------------------------------------------------------
 
-/// Fills `pair_count` distances. `use_simd` selects the f64x2 path when this
-/// artifact was built with the `simd` feature (ignored otherwise).
+/// Fills `pair_count` distances using the f64x2 SIMD path on wasm32.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn pg_polygon_distance_batch(
@@ -212,7 +204,6 @@ pub extern "C" fn pg_polygon_distance_batch(
     pairs: u32,
     pair_count: u32,
     distances_out: u32,
-    use_simd: u32,
 ) -> i32 {
     let vc = vertex_count as usize;
     let rc = ring_count as usize;
@@ -228,15 +219,7 @@ pub extern "C" fn pg_polygon_distance_batch(
         let sizes = forces::i32s(ring_sizes, rc);
         let pair_slice = forces::i32s(pairs, pc * 2);
         let out = forces::f32s_mut(distances_out, pc);
-        let _ = use_simd;
-        #[cfg(feature = "simd")]
-        {
-            if use_simd != 0 {
-                simd::polygon_distance_batch_simd(verts, sizes, pair_slice, out);
-                return STATUS_OK;
-            }
-        }
-        distance::polygon_distance_batch(verts, sizes, pair_slice, out);
+        simd::polygon_distance_batch_simd(verts, sizes, pair_slice, out);
     }
     STATUS_OK
 }
@@ -264,7 +247,6 @@ pub extern "C" fn pg_bubble_field(
     cutoff: f64,
     values_out: u32,
     peak_out: u32,
-    use_simd: u32,
 ) -> i32 {
     let nc = node_count as usize;
     let cells = (cols as usize).saturating_mul(rows as usize);
@@ -282,47 +264,20 @@ pub extern "C" fn pg_bubble_field(
         let ny = forces::f32s(node_y, nc);
         let nw = forces::f32s(node_weight, nc);
         let values = forces::f32s_mut(values_out, cells);
-        let _ = use_simd;
-        #[allow(unused_mut)]
-        let mut peak = 0.0f64;
-        #[allow(unused_mut)]
-        let mut handled = false;
-        #[cfg(feature = "simd")]
-        {
-            if use_simd != 0 {
-                peak = simd::bubble_field_simd(
-                    nx,
-                    ny,
-                    nw,
-                    cols as usize,
-                    rows as usize,
-                    origin_x,
-                    origin_y,
-                    step_x,
-                    step_y,
-                    sigma,
-                    cutoff,
-                    values,
-                );
-                handled = true;
-            }
-        }
-        if !handled {
-            peak = bubble::bubble_field(
-                nx,
-                ny,
-                nw,
-                cols as usize,
-                rows as usize,
-                origin_x,
-                origin_y,
-                step_x,
-                step_y,
-                sigma,
-                cutoff,
-                values,
-            );
-        }
+        let peak = simd::bubble_field_simd(
+            nx,
+            ny,
+            nw,
+            cols as usize,
+            rows as usize,
+            origin_x,
+            origin_y,
+            step_x,
+            step_y,
+            sigma,
+            cutoff,
+            values,
+        );
         forces::f32s_mut(peak_out, 1)[0] = peak as f32;
     }
     STATUS_OK

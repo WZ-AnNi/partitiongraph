@@ -1,6 +1,5 @@
 import type {
   AABB,
-  ClusterState,
   EdgeView,
   GraphSnapshot,
   NodeView,
@@ -351,18 +350,6 @@ export class HitGrid {
   }
 }
 
-/** Flatten point list into an SVG/canvas path command array (pure helper). */
-export function contourPathData(points: readonly { x: number; y: number }[], close = true): string {
-  if (points.length === 0) return "";
-  const parts: string[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i];
-    parts.push((i === 0 ? "M" : "L") + p.x.toFixed(2) + " " + p.y.toFixed(2));
-  }
-  if (close) parts.push("Z");
-  return parts.join(" ");
-}
-
 /**
  * Region colours, resolved from the theme by region index. Core gives each
  * region a stable numeric id; colours cycle through the theme palette so the
@@ -381,24 +368,3 @@ export function regionPalette(regions: readonly RegionGeometry[], theme: Rendere
   return { fill: fills, stroke: strokes };
 }
 
-/** Labels for cluster bubbles are not drawn by Sigma; expose them for overlays. */
-export function clusterCenters(clusters: readonly ClusterState[]): {
-  readonly id: number;
-  readonly x: number;
-  readonly y: number;
-  readonly label: string;
-}[] {
-  return clusters.map((cluster) => ({
-    id: cluster.id,
-    x: cluster.centroidX,
-    y: cluster.centroidY,
-    label: cluster.label,
-  }));
-}
-
-/** Sum of squared distance between two world points (cheap comparison helper). */
-export function distanceSquared(ax: number, ay: number, bx: number, by: number): number {
-  const dx = ax - bx;
-  const dy = ay - by;
-  return dx * dx + dy * dy;
-}

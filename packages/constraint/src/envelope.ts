@@ -1,5 +1,5 @@
-import type { ClusterId, IsolationMode, RegionId, Vec2, AABB } from "@partitiongraph/core";
-import { computePowerDiagram, insetPowerCell, type PowerCell, type PowerSite } from "@partitiongraph/geometry";
+import type { ClusterId, IsolationMode, Vec2, AABB } from "@partitiongraph/core";
+import { computePowerDiagram, insetPowerCell, type PowerCell } from "@partitiongraph/geometry";
 
 /**
  * `strict-envelope` isolation.
@@ -247,51 +247,5 @@ function signedArea(ring: readonly Vec2[]): number {
   return sum / 2;
 }
 
-/**
- * Incremental envelope update.
- *
- * Reuses envelopes for clusters whose site did not move beyond `moveThreshold`,
- * recomputing the power diagram only when at least one site moved. This is the
- * difference between an O(n log n) rebuild per frame and an O(1) no-op.
- */
-export function updateEnvelopes(
-  previous: EnvelopeResult | null,
-  request: EnvelopeRequest,
-  previousSites: readonly EnvelopeSite[] | null,
-  moveThreshold = 0.05
-): { result: EnvelopeResult; recomputed: boolean } {
-  if (!previous || !previousSites) return { result: buildEnvelopes(request), recomputed: true };
-  if (previousSites.length !== request.sites.length) return { result: buildEnvelopes(request), recomputed: true };
 
-  let moved = 0;
-  const prevById = new Map(previousSites.map((s) => [s.clusterId, s]));
-  for (const s of request.sites) {
-    const p = prevById.get(s.clusterId);
-    if (!p) {
-      moved = Infinity;
-      break;
-    }
-    if (Math.abs(p.x - s.x) > moveThreshold || Math.abs(p.y - s.y) > moveThreshold || Math.abs(p.weight - s.weight) > moveThreshold) {
-      moved++;
-    }
-  }
-  // A local move can only affect neighbouring cells, but the power diagram has no
-  // cheap local update without an adjacency list; rebuilding is O(n) and with
-  // clusters <= 500 that is well under a millisecond. Recompute on any move.
-  if (moved === 0) return { result: previous, recomputed: false };
-  return { result: buildEnvelopes(request), recomputed: true };
-}
 
-/** Convert envelope geometry to the region payload the engine publishes. */
-export function envelopeToRegionPayload(
-  env: EnvelopeGeometry,
-  regionId: RegionId
-): { regionId: RegionId; hardBoundary: readonly Vec2[]; bounds: AABB; area: number; degenerate: boolean } {
-  return {
-    regionId,
-    hardBoundary: env.hardBoundary,
-    bounds: env.bounds,
-    area: env.area,
-    degenerate: env.degenerate,
-  };
-}

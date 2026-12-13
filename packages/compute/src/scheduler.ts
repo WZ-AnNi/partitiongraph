@@ -37,11 +37,6 @@ export interface KernelRequest<K extends KernelName> {
   readonly requireTrusted?: boolean;
 }
 
-export interface BackendCandidate {
-  readonly backend: ComputeBackend;
-  readonly kind: BackendKind;
-}
-
 export interface RoutingDecision {
   readonly backend: BackendKind;
   /** Human-readable justification, suitable for a report. */
@@ -94,23 +89,23 @@ export const DEFAULT_POLICY: readonly PolicyRule[] = [
     // must rebuild CSR lists and pay a round trip every step, so it stays ranked after the
     // CPU backends.
     simpleBackendMaxSize: 0,
-    preferred: ["wasm-simd", "wasm", "ts-worker", "webgpu", "typescript"],
+    preferred: ["wasm-simd", "ts-worker", "webgpu", "typescript"],
     forbidden: [],
   },
   {
     kernel: "collision-candidates",
-    // MEASURED: scalar WASM is 3.77x faster at n=600, so offload well before that.
+    // MEASURED: WASM is 3.77x faster at n=600, so offload well before that.
     simpleBackendMaxSize: 256,
-    preferred: ["wasm", "wasm-simd", "webgpu", "ts-worker", "typescript"],
+    preferred: ["wasm-simd", "webgpu", "ts-worker", "typescript"],
     forbidden: [],
   },
   {
     kernel: "polygon-distance-batch",
-    // MEASURED: scalar WASM is 1.90x faster at 120 pairs. WebGPU is implemented and
+    // MEASURED: WASM is 1.90x faster at 120 pairs. WebGPU is implemented and
     // verified (distance is exact vs the reference) but ranked last for these sizes
     // because a round trip dominates; it becomes useful for very large pair counts.
     simpleBackendMaxSize: 96,
-    preferred: ["wasm-simd", "wasm", "typescript", "webgpu"],
+    preferred: ["wasm-simd", "typescript", "webgpu"],
     forbidden: [],
   },
   {
@@ -119,25 +114,25 @@ export const DEFAULT_POLICY: readonly PolicyRule[] = [
     // 4k cells and 13.9x / 22.9x / 29.3x faster at 65k / 262k / 1M cells. 65k is
     // therefore the point above which a GPU is unambiguously worth dispatching to.
     simpleBackendMaxSize: 65_536,
-    preferred: ["webgpu", "wasm-simd", "wasm", "typescript"],
+    preferred: ["webgpu", "wasm-simd", "typescript"],
     forbidden: [],
   },
   {
     kernel: "marching-squares",
-    // MEASURED: scalar WASM is 16.6x faster at 4,096 cells (the JS version allocates
+    // MEASURED: WASM is 16.6x faster at 4,096 cells (the JS version allocates
     // a fresh segment array per call; Rust writes into a pre-sized buffer).
     simpleBackendMaxSize: 1_024,
-    preferred: ["wasm-simd", "wasm", "typescript"],
+    preferred: ["wasm-simd", "typescript"],
     forbidden: [],
   },
   {
     kernel: "constraint-projection",
     // Geometry legality must be decided by a trusted CPU implementation.
-    // MEASURED: scalar WASM is 6.08x faster, and WASM is trusted (same operation
+    // MEASURED: WASM is 6.08x faster, and WASM is trusted (same operation
     // order as the reference, verified for exact structural agreement). The fastest
     // TRUSTED backend is preferred, never the GPU.
     simpleBackendMaxSize: 16,
-    preferred: ["wasm", "typescript"],
+    preferred: ["wasm-simd", "typescript"],
     forbidden: ["webgpu", "ts-worker"],
   },
   {
@@ -146,7 +141,7 @@ export const DEFAULT_POLICY: readonly PolicyRule[] = [
     // per-pair JS call overhead. WebGPU is implemented and verified (flags exact) and
     // ranked last because a round trip dominates at small pair counts.
     simpleBackendMaxSize: 64,
-    preferred: ["wasm", "wasm-simd", "typescript", "webgpu"],
+    preferred: ["wasm-simd", "typescript", "webgpu"],
     forbidden: [],
   },
   {
@@ -155,7 +150,7 @@ export const DEFAULT_POLICY: readonly PolicyRule[] = [
     // verified within tolerance, but ranked last: offsets feed isolation geometry and
     // the CPU path is already fast and exact.
     simpleBackendMaxSize: 128,
-    preferred: ["wasm", "wasm-simd", "typescript", "webgpu"],
+    preferred: ["wasm-simd", "typescript", "webgpu"],
     forbidden: [],
   },
   {
@@ -164,7 +159,7 @@ export const DEFAULT_POLICY: readonly PolicyRule[] = [
     // exact; intra-bucket order is atomic-dependent and compared as sets) and ranked
     // last because a two-pass round trip is not worth it at typical sizes.
     simpleBackendMaxSize: 512,
-    preferred: ["wasm", "wasm-simd", "typescript", "webgpu"],
+    preferred: ["wasm-simd", "typescript", "webgpu"],
     forbidden: [],
   },
   {
@@ -174,14 +169,14 @@ export const DEFAULT_POLICY: readonly PolicyRule[] = [
     // WASM win. The scheduler therefore has exactly one backend for this kernel.
     simpleBackendMaxSize: 0,
     preferred: ["typescript"],
-    forbidden: ["webgpu", "ts-worker", "wasm", "wasm-simd", "wasm-threads"],
+    forbidden: ["webgpu", "ts-worker", "wasm-simd", "wasm-threads"],
   },
   {
     kernel: "spline-batch",
     // Pure float arithmetic, trivially vectorisable. WebGPU is implemented and verified
     // (bit-identical to the f64 reference on the tested rings), ranked last on transfer.
     simpleBackendMaxSize: 256,
-    preferred: ["wasm-simd", "wasm", "typescript", "webgpu"],
+    preferred: ["wasm-simd", "typescript", "webgpu"],
     forbidden: [],
   },
   {
@@ -189,7 +184,7 @@ export const DEFAULT_POLICY: readonly PolicyRule[] = [
     // Memory-bound axpy. WebGPU is implemented (dot uses a host-side final reduction
     // because WebGPU has no float atomics) and verified; ranked last on transfer cost.
     simpleBackendMaxSize: 4_096,
-    preferred: ["wasm-simd", "wasm", "typescript", "webgpu"],
+    preferred: ["wasm-simd", "typescript", "webgpu"],
     forbidden: [],
   },
 ];
@@ -269,7 +264,7 @@ export class ComputeScheduler {
     // was considered and why each alternative lost. Dropping candidates silently
     // would make the routing report misleading.
     if (request.size < threshold) {
-      const cheapFirst: BackendKind[] = ["typescript", "wasm", "wasm-simd", "ts-worker", "webgpu"];
+      const cheapFirst: BackendKind[] = ["typescript", "wasm-simd", "ts-worker", "webgpu"];
       const primitive = cheapFirst.filter((k) => order.includes(k));
       const rest = order.filter((k) => !primitive.includes(k));
       order = [...primitive, ...rest];

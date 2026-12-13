@@ -2,13 +2,12 @@
 /**
  * Cross-backend fidelity + timing comparison.
  *
- * Runs every kernel on the same seeded fixtures through the TypeScript reference,
- * the scalar WASM backend and the SIMD WASM backend, then prints:
+ * Runs every kernel on the same seeded fixtures through the TypeScript reference
+ * and the SIMD WASM backend, then prints:
  *
  *   - max absolute / relative divergence from the reference, and the percentage of
  *     exactly-equal elements (fidelity),
- *   - median and p95 wall-clock timings with the sample count (speed),
- *   - the SIMD speedup over scalar.
+ *   - median and p95 wall-clock timings with the sample count (speed).
  *
  * Run with:  npx vite-node crate/compute-wasm/bench/compare.mjs
  *            npx vite-node crate/compute-wasm/bench/compare.mjs --nodes 5000 --repeat 21
@@ -18,7 +17,7 @@
  * tests/compute/.
  */
 import { TypeScriptBackend, makeFixtures } from "@partitiongraph/compute";
-import { createWasmBackend, createWasmSimdBackend } from "@partitiongraph/compute-wasm";
+import { createWasmSimdBackend } from "@partitiongraph/compute-wasm";
 
 const argv = process.argv.slice(2);
 function arg(name, fallback) {
@@ -117,18 +116,10 @@ const cases = [
 const F = makeFixtures(4242, NODE_COUNT, CLUSTERS);
 
 const reference = new TypeScriptBackend();
-const scalar = createWasmBackend();
 const simd = createWasmSimdBackend();
 
-for (const [label, backend] of [
-  ["scalar", scalar],
-  ["simd", simd],
-]) {
-  const r = await backend.init();
-  if (!r.ok) {
-    console.log("[" + label + "] UNAVAILABLE: " + r.error.message);
-  }
-}
+const init = await simd.init();
+if (!init.ok) console.log("[wasm-simd] UNAVAILABLE: " + init.error.message);
 const simdOk = simd.capabilities.available;
 
 console.log("fixtures: nodes=" + NODE_COUNT + " clusters=" + CLUSTERS + " repeat=" + REPEAT + "\n");
@@ -157,13 +148,9 @@ for (const c of cases) {
   }
   const refSeries = c.series ? c.series(refRes) : {};
 
-  const candidates = [
-    { label: "typescript", backend: reference, isRef: true },
-    { label: "wasm", backend: scalar, isRef: false },
-  ];
+  const candidates = [{ label: "typescript", backend: reference, isRef: true }];
   if (simdOk) candidates.push({ label: "wasm-simd", backend: simd, isRef: false });
 
-  let scalarMedian = 0;
   let tsMedian = 0;
   for (const cand of candidates) {
     const stats = await timeIt(async () => {
@@ -172,7 +159,6 @@ for (const c of cases) {
       return res;
     });
     if (cand.isRef) tsMedian = stats.median;
-    if (cand.label === "wasm") scalarMedian = stats.median;
 
     let div = { maxAbs: 0, maxRel: 0, exactPct: 100, structural: null };
     if (!cand.isRef) {
@@ -199,7 +185,7 @@ for (const c of cases) {
         div = { maxAbs, maxRel, exactPct: count ? exactSum / count : 100, structural: div.structural };
       }
     }
-    rows.push({ kernel: c.name, backend: cand.label, median: stats.median, tsMedian, scalarMedian, ...div });
+    rows.push({ kernel: c.name, backend: cand.label, median: stats.median, tsMedian, ...div });
 
     const speed = cand.isRef
       ? "1.00x"
@@ -217,15 +203,6 @@ for (const c of cases) {
         (cand.isRef ? "-" : div.structural ? "-" : div.maxRel.toExponential(2)).padStart(12) +
         (cand.isRef ? "-" : div.structural ? div.structural : div.exactPct.toFixed(1)).padStart(8)
     );
-  }
-  if (simdOk) {
-    const simdRow = rows.find((r) => r.kernel === c.name && r.backend === "wasm-simd");
-    if (simdRow && scalarMedian > 0) {
-      console.log(
-        "".padEnd(24) +
-          ("simd/scalar " + (scalarMedian / simdRow.median).toFixed(2) + "x").padStart(24)
-      );
-    }
   }
 }
 

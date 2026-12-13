@@ -97,16 +97,6 @@ export interface RegionRenderData {
   readonly bounds: AABB;
 }
 
-/** Inputs to a geometry build. */
-export interface GeometryFrameInput {
-  readonly nodes: readonly NodeView[];
-  readonly edges: readonly EdgeView[];
-  readonly regions: readonly RegionGeometry[];
-  readonly viewport: Viewport;
-  readonly theme: RendererTheme;
-  readonly showHardBoundary: boolean;
-}
-
 /** Cached, reusable scratch buffers so a steady-state frame does not allocate. */
 export class GeometryBuilder {
   private nodeInstanceBuffer = new Float32Array(0);

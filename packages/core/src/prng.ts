@@ -117,16 +117,6 @@ export class Rng {
   }
 }
 
-/** Stable 32-bit FNV-1a hash of a string, used for dataset checksums. */
-export function hashString(s: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h >>> 0;
-}
-
 /**
  * Stable 53-bit checksum over a float array.
  *

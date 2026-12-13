@@ -130,10 +130,11 @@ export class SpatialHash {
     this.count = 0;
     this.slotById.clear();
     this.built = false;
-    this.bucketStart = new Int32Array(1);
-    this.bucketItems = new Int32Array(0);
     this.cols = 0;
     this.rows = 0;
+    // Keep the bucket buffers: the engine clears and refills the same node set
+    // every frame, and reallocating 20 KB of Int32Array per frame was avoidable GC
+    // churn. `reindex` overwrites the used prefix and grows when needed.
   }
 
   update(id: number, box: AABB): boolean {
@@ -142,6 +143,70 @@ export class SpatialHash {
     this.setSlot(slot, id, box);
     this.built = false;
     return true;
+  }
+
+  /**
+   * Insert a point item without allocating an AABB.
+   *
+   * The collision projection inserts `n` points per call; the object literal per
+   * `insert(id, { ... })` was pure GC pressure on a hot path.
+   */
+  insertPoint(id: number, x: number, y: number): boolean {
+    if (this.slotById.has(id)) return false;
+    if (this.count === this.capacity) this.grow();
+    const slot = this.count;
+    this.ids[slot] = id;
+    this.minX[slot] = x;
+    this.minY[slot] = y;
+    this.maxX[slot] = x;
+    this.maxY[slot] = y;
+    this.slotById.set(id, slot);
+    this.count++;
+    this.built = false;
+    return true;
+  }
+
+  /** Update a square box by id without allocating an AABB (inserts when absent). */
+  updateBox(id: number, cx: number, cy: number, halfExtent: number): boolean {
+    const slot = this.slotById.get(id);
+    if (slot === undefined) return this.insertBox(id, cx, cy, halfExtent);
+    this.minX[slot] = cx - halfExtent;
+    this.minY[slot] = cy - halfExtent;
+    this.maxX[slot] = cx + halfExtent;
+    this.maxY[slot] = cy + halfExtent;
+    this.built = false;
+    return true;
+  }
+
+  /** Insert a square box centred at (cx, cy) without allocating an AABB. */
+  insertBox(id: number, cx: number, cy: number, halfExtent: number): boolean {
+    if (this.slotById.has(id)) return false;
+    if (this.count === this.capacity) this.grow();
+    const slot = this.count;
+    this.ids[slot] = id;
+    this.minX[slot] = cx - halfExtent;
+    this.minY[slot] = cy - halfExtent;
+    this.maxX[slot] = cx + halfExtent;
+    this.maxY[slot] = cy + halfExtent;
+    this.slotById.set(id, slot);
+    this.count++;
+    this.built = false;
+    return true;
+  }
+
+  /**
+   * Move an item that was inserted in slot order (slot index === insertion index).
+   *
+   * Used by the collision projection, which inserts every node exactly once in node
+   * slot order and then nudges positions between passes. This bypasses the id ->
+   * slot map entirely; it is not valid after a `remove` swapped slots.
+   */
+  setSlotPosition(slot: number, x: number, y: number): void {
+    this.minX[slot] = x;
+    this.minY[slot] = y;
+    this.maxX[slot] = x;
+    this.maxY[slot] = y;
+    this.built = false;
   }
 
   /** O(1) geometry lookup by id. Returns null when absent. */
@@ -180,6 +245,11 @@ export class SpatialHash {
    *
    * O(n + sum of per-item cell spans). Cell dimensions are derived from the
    * current extent and item count so the grid stays balanced as the graph grows.
+   *
+   * Allocation-free in steady state: bucket arrays are reused when their size is
+   * unchanged. The three passes are written as flat loops (no per-cell callback)
+   * because this runs once per frame and once per collision pass — the callback
+   * form showed up as measurable allocation/closure overhead in profiles.
    */
   reindex(): void {
     const n = this.count;
@@ -195,11 +265,19 @@ export class SpatialHash {
     let gMinY = Infinity;
     let gMaxX = -Infinity;
     let gMaxY = -Infinity;
+    const minX = this.minX;
+    const minY = this.minY;
+    const maxX = this.maxX;
+    const maxY = this.maxY;
     for (let i = 0; i < n; i++) {
-      if (this.minX[i] < gMinX) gMinX = this.minX[i];
-      if (this.minY[i] < gMinY) gMinY = this.minY[i];
-      if (this.maxX[i] > gMaxX) gMaxX = this.maxX[i];
-      if (this.maxY[i] > gMaxY) gMaxY = this.maxY[i];
+      const a = minX[i];
+      const b = minY[i];
+      const c = maxX[i];
+      const d = maxY[i];
+      if (a < gMinX) gMinX = a;
+      if (b < gMinY) gMinY = b;
+      if (c > gMaxX) gMaxX = c;
+      if (d > gMaxY) gMaxY = d;
     }
     const w = Math.max(gMaxX - gMinX, this.cellSize);
     const h = Math.max(gMaxY - gMinY, this.cellSize);
@@ -230,31 +308,63 @@ export class SpatialHash {
     this.cellH = h / rows;
 
     const cellCount = cols * rows;
-    this.bucketStart = new Int32Array(cellCount + 1);
+    if (this.bucketStart.length < cellCount + 1) this.bucketStart = new Int32Array(cellCount + 1);
+    const bucketStart = this.bucketStart;
+    bucketStart.fill(0, 0, cellCount + 1);
 
-    // Pass 1: total span count.
+    const invW = 1 / this.cellW;
+    const invH = 1 / this.cellH;
+
+    // Pass 1: total span count (inline, no callbacks).
     let total = 0;
     for (let i = 0; i < n; i++) {
-      total += this.spanCount(i, cols, rows);
+      let c0 = ((minX[i] - gMinX) * invW) | 0;
+      let c1 = ((maxX[i] - gMinX) * invW) | 0;
+      let r0 = ((minY[i] - gMinY) * invH) | 0;
+      let r1 = ((maxY[i] - gMinY) * invH) | 0;
+      if (c0 < 0) c0 = 0; else if (c0 >= cols) c0 = cols - 1;
+      if (c1 < 0) c1 = 0; else if (c1 >= cols) c1 = cols - 1;
+      if (r0 < 0) r0 = 0; else if (r0 >= rows) r0 = rows - 1;
+      if (r1 < 0) r1 = 0; else if (r1 >= rows) r1 = rows - 1;
+      total += (c1 - c0 + 1) * (r1 - r0 + 1);
     }
     if (this.bucketItems.length < total) this.bucketItems = new Int32Array(total);
+    const bucketItems = this.bucketItems;
 
     // Pass 2: count per cell (into bucketStart[cell+1]).
     for (let i = 0; i < n; i++) {
-      this.forEachCell(i, cols, rows, (k) => {
-        this.bucketStart[k + 1]++;
-      });
+      let c0 = ((minX[i] - gMinX) * invW) | 0;
+      let c1 = ((maxX[i] - gMinX) * invW) | 0;
+      let r0 = ((minY[i] - gMinY) * invH) | 0;
+      let r1 = ((maxY[i] - gMinY) * invH) | 0;
+      if (c0 < 0) c0 = 0; else if (c0 >= cols) c0 = cols - 1;
+      if (c1 < 0) c1 = 0; else if (c1 >= cols) c1 = cols - 1;
+      if (r0 < 0) r0 = 0; else if (r0 >= rows) r0 = rows - 1;
+      if (r1 < 0) r1 = 0; else if (r1 >= rows) r1 = rows - 1;
+      for (let r = r0; r <= r1; r++) {
+        const base = r * cols;
+        for (let c = c0; c <= c1; c++) bucketStart[base + c + 1]++;
+      }
     }
-    for (let k = 0; k < cellCount; k++) this.bucketStart[k + 1] += this.bucketStart[k];
+    for (let k = 0; k < cellCount; k++) bucketStart[k + 1] += bucketStart[k];
 
     // Pass 3: scatter using a cursor copy of bucketStart.
     if (!this.cursor || this.cursor.length < cellCount) this.cursor = new Int32Array(cellCount);
     const cursor = this.cursor;
-    for (let k = 0; k < cellCount; k++) cursor[k] = this.bucketStart[k];
+    for (let k = 0; k < cellCount; k++) cursor[k] = bucketStart[k];
     for (let i = 0; i < n; i++) {
-      this.forEachCell(i, cols, rows, (k) => {
-        this.bucketItems[cursor[k]++] = i;
-      });
+      let c0 = ((minX[i] - gMinX) * invW) | 0;
+      let c1 = ((maxX[i] - gMinX) * invW) | 0;
+      let r0 = ((minY[i] - gMinY) * invH) | 0;
+      let r1 = ((maxY[i] - gMinY) * invH) | 0;
+      if (c0 < 0) c0 = 0; else if (c0 >= cols) c0 = cols - 1;
+      if (c1 < 0) c1 = 0; else if (c1 >= cols) c1 = cols - 1;
+      if (r0 < 0) r0 = 0; else if (r0 >= rows) r0 = rows - 1;
+      if (r1 < 0) r1 = 0; else if (r1 >= rows) r1 = rows - 1;
+      for (let r = r0; r <= r1; r++) {
+        const base = r * cols;
+        for (let c = c0; c <= c1; c++) bucketItems[cursor[base + c]++] = i;
+      }
     }
   }
 
@@ -279,67 +389,82 @@ export class SpatialHash {
       this.reindex();
       return;
     }
+    const minX = this.minX;
+    const minY = this.minY;
+    const maxX = this.maxX;
+    const maxY = this.maxY;
+    const cols = this.cols;
+    const rows = this.rows;
+    const originX = this.originX;
+    const originY = this.originY;
+    const invW = 1 / this.cellW;
+    const invH = 1 / this.cellH;
+    const maxGridX = originX + cols * this.cellW;
+    const maxGridY = originY + rows * this.cellH;
     // Extent guard: bail out to a full reindex if anything left the grid.
     for (let i = 0; i < n; i++) {
-      if (
-        this.minX[i] < this.originX ||
-        this.minY[i] < this.originY ||
-        this.maxX[i] > this.originX + this.cols * this.cellW ||
-        this.maxY[i] > this.originY + this.rows * this.cellH
-      ) {
+      if (minX[i] < originX || minY[i] < originY || maxX[i] > maxGridX || maxY[i] > maxGridY) {
         this.reindex();
         return;
       }
     }
-    const cols = this.cols;
-    const rows = this.rows;
     const cellCount = cols * rows;
     if (this.bucketStart.length < cellCount + 1) this.bucketStart = new Int32Array(cellCount + 1);
-
-    // Pass 1: span counts (allocates only when the item set grew).
-    let total = 0;
-    for (let i = 0; i < n; i++) total += this.spanCount(i, cols, rows);
-    if (this.bucketItems.length < total) this.bucketItems = new Int32Array(total);
-
-    // Pass 2: prefix sums.
     const bucketStart = this.bucketStart;
     bucketStart.fill(0, 0, cellCount + 1);
+
+    let total = 0;
     for (let i = 0; i < n; i++) {
-      this.forEachCell(i, cols, rows, (k) => {
-        bucketStart[k + 1]++;
-      });
+      let c0 = ((minX[i] - originX) * invW) | 0;
+      let c1 = ((maxX[i] - originX) * invW) | 0;
+      let r0 = ((minY[i] - originY) * invH) | 0;
+      let r1 = ((maxY[i] - originY) * invH) | 0;
+      if (c0 < 0) c0 = 0; else if (c0 >= cols) c0 = cols - 1;
+      if (c1 < 0) c1 = 0; else if (c1 >= cols) c1 = cols - 1;
+      if (r0 < 0) r0 = 0; else if (r0 >= rows) r0 = rows - 1;
+      if (r1 < 0) r1 = 0; else if (r1 >= rows) r1 = rows - 1;
+      total += (c1 - c0 + 1) * (r1 - r0 + 1);
+    }
+    if (this.bucketItems.length < total) this.bucketItems = new Int32Array(total);
+    const bucketItems = this.bucketItems;
+
+    for (let i = 0; i < n; i++) {
+      let c0 = ((minX[i] - originX) * invW) | 0;
+      let c1 = ((maxX[i] - originX) * invW) | 0;
+      let r0 = ((minY[i] - originY) * invH) | 0;
+      let r1 = ((maxY[i] - originY) * invH) | 0;
+      if (c0 < 0) c0 = 0; else if (c0 >= cols) c0 = cols - 1;
+      if (c1 < 0) c1 = 0; else if (c1 >= cols) c1 = cols - 1;
+      if (r0 < 0) r0 = 0; else if (r0 >= rows) r0 = rows - 1;
+      if (r1 < 0) r1 = 0; else if (r1 >= rows) r1 = rows - 1;
+      for (let r = r0; r <= r1; r++) {
+        const base = r * cols;
+        for (let c = c0; c <= c1; c++) bucketStart[base + c + 1]++;
+      }
     }
     for (let k = 0; k < cellCount; k++) bucketStart[k + 1] += bucketStart[k];
 
-    // Pass 3: scatter.
     if (!this.cursor || this.cursor.length < cellCount) this.cursor = new Int32Array(cellCount);
     const cursor = this.cursor;
     for (let k = 0; k < cellCount; k++) cursor[k] = bucketStart[k];
     for (let i = 0; i < n; i++) {
-      this.forEachCell(i, cols, rows, (k) => {
-        this.bucketItems[cursor[k]++] = i;
-      });
+      let c0 = ((minX[i] - originX) * invW) | 0;
+      let c1 = ((maxX[i] - originX) * invW) | 0;
+      let r0 = ((minY[i] - originY) * invH) | 0;
+      let r1 = ((maxY[i] - originY) * invH) | 0;
+      if (c0 < 0) c0 = 0; else if (c0 >= cols) c0 = cols - 1;
+      if (c1 < 0) c1 = 0; else if (c1 >= cols) c1 = cols - 1;
+      if (r0 < 0) r0 = 0; else if (r0 >= rows) r0 = rows - 1;
+      if (r1 < 0) r1 = 0; else if (r1 >= rows) r1 = rows - 1;
+      for (let r = r0; r <= r1; r++) {
+        const base = r * cols;
+        for (let c = c0; c <= c1; c++) bucketItems[cursor[base + c]++] = i;
+      }
     }
     this.built = true;
   }
 
   private cursor: Int32Array | null = null;
-
-  private forEachCell(i: number, cols: number, rows: number, fn: (k: number) => void): void {
-    const c0 = Math.max(0, Math.min(cols - 1, Math.floor((this.minX[i] - this.originX) / this.cellW)));
-    const c1 = Math.max(0, Math.min(cols - 1, Math.floor((this.maxX[i] - this.originX) / this.cellW)));
-    const r0 = Math.max(0, Math.min(rows - 1, Math.floor((this.minY[i] - this.originY) / this.cellH)));
-    const r1 = Math.max(0, Math.min(rows - 1, Math.floor((this.maxY[i] - this.originY) / this.cellH)));
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) fn(r * cols + c);
-  }
-
-  private spanCount(i: number, cols: number, rows: number): number {
-    const c0 = Math.max(0, Math.min(cols - 1, Math.floor((this.minX[i] - this.originX) / this.cellW)));
-    const c1 = Math.max(0, Math.min(cols - 1, Math.floor((this.maxX[i] - this.originX) / this.cellW)));
-    const r0 = Math.max(0, Math.min(rows - 1, Math.floor((this.minY[i] - this.originY) / this.cellH)));
-    const r1 = Math.max(0, Math.min(rows - 1, Math.floor((this.maxY[i] - this.originY) / this.cellH)));
-    return (c1 - c0 + 1) * (r1 - r0 + 1);
-  }
 
   /**
    * Query ids whose AABB intersects `box`.
@@ -468,6 +593,115 @@ export class SpatialHash {
       }
     }
     return out;
+  }
+
+  /**
+   * Allocation-free, id-free variant of {@link queryCircleAfterSlot}: writes the
+   * matching SLOT indices straight into `out` and returns the count.
+   *
+   * The force step only ever needs the slot (it indexes the caller's typed arrays
+   * by it), so going through ids forced a per-candidate `ids[slot]` read, an
+   * `items.push` into a growable JS array, and then a `slotById[id]` lookup to get
+   * the slot back. Profiling put that round trip at the top of the whole frame.
+   * `out` must have room for at least `size` entries.
+   */
+  querySlotsAfterSlot(
+    cx: number,
+    cy: number,
+    radius: number,
+    minSlot: number,
+    out: Int32Array,
+    /**
+     * When false, skip the per-item AABB test. Callers must then reject false
+     * positives with their own exact distance test. Touched cells always contain
+     * every item whose indexed AABB intersects the box, so this is safe; it just
+     * trades four random geometry reads per candidate for a few more candidates.
+     */
+    filterBox = true
+  ): number {
+    if (this.count === 0) return 0;
+    if (!this.built) this.reindex();
+    if (this.cols === 0) return 0;
+    const box = this.scratchBox;
+    box.minX = cx - radius;
+    box.minY = cy - radius;
+    box.maxX = cx + radius;
+    box.maxY = cy + radius;
+    const cols = this.cols;
+    const rows = this.rows;
+    const c0 = Math.max(0, Math.min(cols - 1, Math.floor((box.minX - this.originX) / this.cellW)));
+    const c1 = Math.max(0, Math.min(cols - 1, Math.floor((box.maxX - this.originX) / this.cellW)));
+    const r0 = Math.max(0, Math.min(rows - 1, Math.floor((box.minY - this.originY) / this.cellH)));
+    const r1 = Math.max(0, Math.min(rows - 1, Math.floor((box.maxY - this.originY) / this.cellH)));
+    if (this.stamp.length < this.count) this.stamp = new Uint32Array(this.capacity);
+    const stamp = this.stamp;
+    const gen = ++this.stampGen;
+    const bucketStart = this.bucketStart;
+    const bucketItems = this.bucketItems;
+    const minX = this.minX;
+    const minY = this.minY;
+    const maxX = this.maxX;
+    const maxY = this.maxY;
+    let n = 0;
+    for (let r = r0; r <= r1; r++) {
+      const rowBase = r * cols;
+      for (let c = c0; c <= c1; c++) {
+        const k = rowBase + c;
+        const e = bucketStart[k + 1];
+        for (let p = bucketStart[k]; p < e; p++) {
+          const slot = bucketItems[p];
+          if (slot <= minSlot) continue;
+          if (stamp[slot] === gen) continue;
+          stamp[slot] = gen;
+          if (filterBox && (maxX[slot] < box.minX || minX[slot] > box.maxX || maxY[slot] < box.minY || minY[slot] > box.maxY)) {
+            continue;
+          }
+          out[n++] = slot;
+        }
+      }
+    }
+    return n;
+  }
+
+  /**
+   * Allocation-free box query that writes SLOT indices into `out`.
+   * Used by the collision projection, which also only needs slots.
+   */
+  querySlotsBox(minXb: number, minYb: number, maxXb: number, maxYb: number, out: Int32Array, filterBox = true): number {
+    if (this.count === 0) return 0;
+    if (!this.built) this.reindex();
+    if (this.cols === 0) return 0;
+    const cols = this.cols;
+    const rows = this.rows;
+    const c0 = Math.max(0, Math.min(cols - 1, Math.floor((minXb - this.originX) / this.cellW)));
+    const c1 = Math.max(0, Math.min(cols - 1, Math.floor((maxXb - this.originX) / this.cellW)));
+    const r0 = Math.max(0, Math.min(rows - 1, Math.floor((minYb - this.originY) / this.cellH)));
+    const r1 = Math.max(0, Math.min(rows - 1, Math.floor((maxYb - this.originY) / this.cellH)));
+    if (this.stamp.length < this.count) this.stamp = new Uint32Array(this.capacity);
+    const stamp = this.stamp;
+    const gen = ++this.stampGen;
+    const bucketStart = this.bucketStart;
+    const bucketItems = this.bucketItems;
+    const minX = this.minX;
+    const minY = this.minY;
+    const maxX = this.maxX;
+    const maxY = this.maxY;
+    let n = 0;
+    for (let r = r0; r <= r1; r++) {
+      const rowBase = r * cols;
+      for (let c = c0; c <= c1; c++) {
+        const k = rowBase + c;
+        const e = bucketStart[k + 1];
+        for (let p = bucketStart[k]; p < e; p++) {
+          const slot = bucketItems[p];
+          if (stamp[slot] === gen) continue;
+          stamp[slot] = gen;
+          if (filterBox && (maxX[slot] < minXb || minX[slot] > maxXb || maxY[slot] < minYb || minY[slot] > maxYb)) continue;
+          out[n++] = slot;
+        }
+      }
+    }
+    return n;
   }
 
   forEach(fn: (id: number, minX: number, minY: number, maxX: number, maxY: number) => void): void {

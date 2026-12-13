@@ -21,27 +21,21 @@ export interface WorkerTransport {
 }
 
 export interface PipelineWorkerClientOptions {
-  /** Drop a reply when a newer request has already been issued (default true). */
-  readonly dropStale?: boolean;
 }
 
 export class PipelineWorkerClient {
   private readonly transport: WorkerTransport;
-  private readonly dropStale: boolean;
   private nextId = 1;
-  private inFlightId = -1;
   private pending: { id: number; resolve: (value: PipelineResponse | null) => void } | null = null;
   private closed = false;
 
-  constructor(transport: WorkerTransport, options: PipelineWorkerClientOptions = {}) {
+  constructor(transport: WorkerTransport, _options: PipelineWorkerClientOptions = {}) {
     this.transport = transport;
-    this.dropStale = options.dropStale !== false;
     transport.onMessage((message) => {
       const pending = this.pending;
       if (!pending) return;
       if (message.id !== pending.id) return; // stale reply: ignore
       this.pending = null;
-      this.inFlightId = -1;
       pending.resolve(message);
     });
   }
@@ -72,7 +66,6 @@ export class PipelineWorkerClient {
     }
     this.dropped = false;
     const id = this.nextId++;
-    this.inFlightId = id;
     const message: PipelineRequest = { id, input, options };
     return new Promise((resolve) => {
       this.pending = { id, resolve };

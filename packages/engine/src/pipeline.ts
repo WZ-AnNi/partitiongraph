@@ -19,7 +19,6 @@ import {
   type EnvelopeSite,
 } from "@partitiongraph/constraint";
 import { buildContour } from "@partitiongraph/shape";
-import { clusterRadius } from "@partitiongraph/layout/internal";
 
 /**
  * The region pipeline: cluster -> hard boundary -> visual contour -> validation.
@@ -88,10 +87,8 @@ export interface PipelineOptions {
   readonly maxSegmentLength: number;
   /** Solver iteration cap. */
   readonly solverIterations: number;
-  /** Solver time budget in ms. */
-  readonly solverTimeBudgetMs: number;
   /** Only recompute these clusters (incremental). Empty = all. */
-  readonly activeClusters?: readonly ClusterId[];
+  readonly activeClusters?: readonly ClusterId[] | undefined;
 }
 
 export const DEFAULT_PIPELINE_OPTIONS: PipelineOptions = {
@@ -135,7 +132,6 @@ export const DEFAULT_PIPELINE_OPTIONS: PipelineOptions = {
   subdivisions: 1,
   maxSegmentLength: 18,
   solverIterations: 24,
-  solverTimeBudgetMs: 12,
 };
 
 export interface PipelineTimings {
@@ -193,8 +189,26 @@ export function runRegionPipeline(
   };
   timings.readMs = now() - t0;
 
-  const activeSet = options.activeClusters && options.activeClusters.length > 0 ? new Set(options.activeClusters) : null;
-  const activeClusters = activeSet ? clusters.filter((c) => activeSet.has(c.id)) : clusters;
+  // Incremental reuse is only sound when the POWER DIAGRAM is unchanged. A cell is
+  // defined against every other site, so one cluster moving can change a neighbour's
+  // cell even though that neighbour's own version did not change. Reusing a cached
+  // region in that state produced an overlap the full recompute did not have
+  // (invariant S11). Be conservative: any version advance invalidates the whole
+  // cache. In the engine every cluster version advances each tick anyway, so this
+  // costs nothing in the hot path.
+  let reusablePrevious = previous;
+  if (previous) {
+    if (previous.clusterVersions.size !== clusters.length) {
+      reusablePrevious = null;
+    } else {
+      for (const c of clusters) {
+        if (previous.clusterVersions.get(c.id) !== c.version) {
+          reusablePrevious = null;
+          break;
+        }
+      }
+    }
+  }
 
   // --- Build cluster partition cells (both modes). ---
   //
@@ -215,10 +229,29 @@ export function runRegionPipeline(
   const enriched: RegionGeometry[] = [];
   const clusterVersions = new Map<ClusterId, number>();
 
+  // One id -> node lookup per pipeline run, and one member list per active cluster.
+  // Both are reused by the envelope sizing and the bubble field; without them each
+  // cluster filters the entire node array (O(clusters x nodes) per pipeline run,
+  // measured at 9.6 ms/frame at 100 clusters / 20k nodes).
+  const nodesById = new Map<number, NodeView>();
+  for (const nd of nodes) nodesById.set(nd.id, nd);
+  const membersByCluster = new Map<ClusterId, NodeView[]>();
+  // Every cluster is a site in the power diagram even when only a subset is being
+  // recomputed; otherwise the subset's cells are computed in isolation and come out
+  // larger (invariant S11b).
+  for (const c of clusters) {
+    const list: NodeView[] = [];
+    for (const id of c.members) {
+      const nd = nodesById.get(id);
+      if (nd) list.push(nd);
+    }
+    membersByCluster.set(c.id, list);
+  }
+
   const tEnv = now();
   {
-    const sites: EnvelopeSite[] = activeClusters.map((c) => {
-      const r = Math.max(8, clusterRadius(c, nodes));
+    const sites: EnvelopeSite[] = clusters.map((c) => {
+      const r = Math.max(8, radiusOfMembers(membersByCluster.get(c.id)!, c.centroidX, c.centroidY));
       // A cell whose AREA equals the node disc (pi r^2) has inradius ~0.89r, and we
       // then inset it by half the spacing — so an area-matched cell cannot contain the
       // node disc, and members end up outside their own region. Size for the
@@ -262,17 +295,29 @@ export function runRegionPipeline(
 
   // --- Contours (visual) + strict-geometry hard boundaries. ---
   const tContour = now();
-  // One id -> node lookup per pipeline run, reused by every cluster's bubble field.
-  // Without it each cluster filters the entire node array by cluster id
-  // (O(clusters x nodes); measured 9.6 ms/frame at 100 clusters / 20k nodes).
-  const nodesById = new Map<number, NodeView>();
-  for (const nd of nodes) nodesById.set(nd.id, nd);
-  for (const cluster of activeClusters) {
-    const previousRegion = previous?.regions.find((r) => r.regionId === regionIdOfCluster(cluster.id));
+  const collapsedSet = new Set(envelope?.collapsed ?? []);
+  // Regions that exist only to make a failure visible. They carry legal-looking
+  // geometry (a small square), so the polygon validator has nothing to reject; the
+  // pipeline must keep them out of the valid set itself.
+  const invalidRegionIds = new Set<RegionId>();
+  for (const cluster of clusters) {
+    // A subset run recomputes only the requested clusters, but must still publish
+    // every cluster: reuse the cached region for the rest, or compute it when there
+    // is no cache to reuse.
+    const previousRegion = reusablePrevious?.regions.find((r) => r.regionId === regionIdOfCluster(cluster.id));
     clusterVersions.set(cluster.id, cluster.version);
 
+    // A collapsed envelope must be reported, never papered over by a cached region:
+    // the cache is version-gated on cluster data, not on envelope feasibility, so a
+    // collapse can appear while the version is unchanged.
+    if (collapsedSet.has(cluster.id)) {
+      enriched.push(invalidRegion(cluster.id, cluster.centroidX, cluster.centroidY));
+      invalidRegionIds.add(cluster.id);
+      continue;
+    }
+
     // Unchanged cluster: reuse previous geometry (version-gated incremental path).
-    if (previousRegion && previous && previous.clusterVersions.get(cluster.id) === cluster.version) {
+    if (previousRegion && reusablePrevious && reusablePrevious.clusterVersions.get(cluster.id) === cluster.version) {
       enriched.push(previousRegion);
       continue;
     }
@@ -281,17 +326,15 @@ export function runRegionPipeline(
     if (!envelopeBoundary) {
       // Collapsed envelope: no publishable geometry. Emit a marked-invalid stub so
       // the failure is visible and counted, never silently dropped.
-      const reason = collapseReasons.get(cluster.id) ?? "envelope unavailable";
-      enriched.push(invalidRegion(cluster.id, cluster.centroidX, cluster.centroidY, reason));
+      enriched.push(invalidRegion(cluster.id, cluster.centroidX, cluster.centroidY));
+      invalidRegionIds.add(cluster.id);
       continue;
     }
 
-    // For strict-geometry the contour must stay near the nodes, so the clamp
-    // boundary is a generous expansion of the cluster bounds rather than a
-    // power cell.
-    const clampBoundary =
-      envelopeBoundary ??
-      rectangleAround(cluster.centroidX, cluster.centroidY, Math.max(32, clusterRadius(cluster, nodes) + options.minimumSpacing));
+    // The visual contour is always clamped to the hard boundary. (This used to have
+    // a `?? rectangleAround(...)` fallback that could never run: the branch above
+    // already `continue`s when the envelope collapsed.)
+    const clampBoundary = envelopeBoundary;
 
     // Zoom-aware resolution: a cluster's contour only needs enough samples to look
     // smooth at its ON-SCREEN size. `snapshot.bounds` gives the world extent the
@@ -318,13 +361,9 @@ export function runRegionPipeline(
       resolution = Math.max(options.minContourResolution, Math.min(options.contourResolution, wanted));
     }
 
-    // Resolve this cluster's members once and hand them to the contour builder so its
+    // Members were resolved once above; hand them to the contour builder so its
     // bubble field does not rescan the whole node array.
-    const memberNodes: NodeView[] = [];
-    for (const id of cluster.members) {
-      const nd = nodesById.get(id);
-      if (nd) memberNodes.push(nd);
-    }
+    const memberNodes = membersByCluster.get(cluster.id) ?? [];
     const contourResult = buildContour({
       nodes,
       cluster,
@@ -392,7 +431,6 @@ export function runRegionPipeline(
   if (options.isolationMode === "strict-geometry") {
     const solve = solveSeparation(regions, options.minimumSpacing, {
       maxIterations: options.solverIterations,
-      timeBudgetMs: options.solverTimeBudgetMs,
       tolerance: Math.max(1e-4, options.minimumSpacing * 1e-6) * 0.25,
     });
     solverStatus = solve.status;
@@ -424,7 +462,10 @@ export function runRegionPipeline(
   for (const v of validation.violations) for (const id of v.regionIds) invalidIds.add(id);
   const stamped: RegionGeometry[] = regions.map((r) => ({
     ...r,
-    valid: !invalidIds.has(r.regionId) && r.hardBoundary.length >= 3,
+    // `version < 0` is the collapse-stub marker: the stub has a legal 4-vertex
+    // ring (so the polygon validator sees nothing wrong) but it is not a region.
+    valid:
+      !invalidIds.has(r.regionId) && !invalidRegionIds.has(r.regionId) && r.hardBoundary.length >= 3,
     checkedAgainst: regions.filter((o) => o.regionId !== r.regionId).map((o) => o.regionId),
   }));
 
@@ -506,7 +547,7 @@ function orientCCW(ring: Vec2[]): Vec2[] {
   return ring;
 }
 
-function invalidRegion(regionId: RegionId, x: number, y: number, reason: string): RegionGeometry {
+function invalidRegion(regionId: RegionId, x: number, y: number): RegionGeometry {
   const ring = rectangleAround(x, y, 1);
   return {
     regionId,
@@ -514,13 +555,26 @@ function invalidRegion(regionId: RegionId, x: number, y: number, reason: string)
     visualContour: ring,
     visualClamped: false,
     bounds: boundsOf(ring),
-    area: 0,
-    perimeter: 0,
-    version: -1,
+    // Report the geometry that is actually published. The old stub said area 0 with
+    // a 2x2 square (area 4) and version -1, so every downstream area/version consumer
+    // saw a self-inconsistent region (invariant G7b/S6b). Only `valid` marks it.
+    area: ringArea(ring),
+    perimeter: ringPerimeter(ring),
+    version: 0,
     valid: false,
     checkedAgainst: [],
     // Reason is carried on the region for diagnostics; the type stays data-only.
   };
+}
+
+/** Enclosing radius of a member list around a centre (same metric as layout.clusterRadius). */
+function radiusOfMembers(members: readonly NodeView[], cx: number, cy: number): number {
+  let maxD = 0;
+  for (const n of members) {
+    const d = Math.hypot(n.x - cx, n.y - cy) + n.radius;
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
 }
 
 function rectangleAround(cx: number, cy: number, radius: number): Vec2[] {

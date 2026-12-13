@@ -19,7 +19,6 @@
     "@partitiongraph/layout": "*",
     "@partitiongraph/renderer": "*",
     "@partitiongraph/renderer-sigma": "*",
-    "@partitiongraph/renderer-g6": "*",
     "@partitiongraph/renderer-pixi": "*"
   },
   "devDependencies": {

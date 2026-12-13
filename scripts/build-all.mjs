@@ -21,7 +21,6 @@ const ORDER = [
   ["engine", "packages"],
   ["renderer", "packages"],
   ["renderer-sigma", "packages"],
-  ["renderer-g6", "packages"],
   ["renderer-pixi", "packages"],
   ["renderer-spiderweb", "packages"],
   ["compute", "packages"],
@@ -41,10 +40,9 @@ for (const [pkg, base] of ORDER) {
   process.stdout.write(`${pkg.padEnd(12)} `);
   const res = spawnSync("npx", ["tsdown"], { cwd: dir, stdio: "pipe", shell: true, encoding: "utf8" });
   if (res.status === 0) {
-    // Some packages emit declarations by hand (e.g. renderer-g6 pins a
-    // hand-authored public-types.d.mts because G6 v5's transitive .d.ts has a
-    // default-export mismatch). tsdown `clean` wipes dist, so re-run the package's
-    // copy step when it has one, or its `types` entry would point at a missing file.
+    // Some packages emit declarations by hand. tsdown `clean` wipes dist, so re-run
+    // the package's copy step when it has one, or its `types` entry would point at a
+    // missing file.
     if (existsSync(resolve(dir, "copy-types.mjs"))) {
       // No shell: process.execPath is often "C:\Program Files\nodejs\node.exe",
       // and an unquoted shell command line splits on that space ('C:\Program' is

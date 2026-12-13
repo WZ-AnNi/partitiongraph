@@ -45,11 +45,6 @@ export function circleIntersectsBounds(
   return x + r >= bounds.minX && x - r <= bounds.maxX && y + r >= bounds.minY && y - r <= bounds.maxY;
 }
 
-/** True when a point is inside the rectangle. */
-export function pointInBounds(bounds: AABB, x: number, y: number): boolean {
-  return x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY;
-}
-
 /** True when the AABB span of a segment intersects the rectangle (conservative). */
 export function segmentAabbIntersectsBounds(
   bounds: AABB,

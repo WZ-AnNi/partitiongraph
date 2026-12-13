@@ -97,11 +97,59 @@ export function validateRegions(regions: readonly RegionGeometry[], options: Val
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
+    let nonFinite = false;
     for (const p of ring) {
+      // NaN/Infinity must never reach the geometry predicates: every comparison
+      // against NaN is false, so a signed-area or distance test would silently
+      // agree and the region would validate. Fail it at the boundary.
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+        nonFinite = true;
+        break;
+      }
       if (p.x < minX) minX = p.x;
       if (p.y < minY) minY = p.y;
       if (p.x > maxX) maxX = p.x;
       if (p.y > maxY) maxY = p.y;
+    }
+    if (nonFinite) {
+      violations.push({
+        reason: "degenerate-polygon",
+        regionIds: [r.regionId],
+        observed: 0,
+        required: 0,
+        detail: "hard boundary contains a non-finite vertex",
+      });
+      continue;
+    }
+    // A zero-area ring has no interior, so "interiors do not overlap" is vacuously
+    // true and the pair passes. It is not a polygon and must be rejected explicitly.
+    const extent = Math.max(maxX - minX, maxY - minY);
+    const area = Math.abs(signedArea(ring));
+    if (!(area > 1e-12 * Math.max(1e-12, extent * extent))) {
+      violations.push({
+        reason: "degenerate-polygon",
+        regionIds: [r.regionId],
+        observed: area,
+        required: 0,
+        detail: `hard boundary encloses zero area (extent ${extent.toFixed(6)})`,
+      });
+      // A zero-area ring is often a self-crossing bow-tie, whose signed area
+      // cancels. Still report the self-intersection: callers use that list to
+      // explain *why* the geometry is degenerate.
+      if (checkSelf) {
+        const hits = findSelfIntersections(ring);
+        if (hits.length > 0) {
+          selfIntersections.push(r.regionId);
+          violations.push({
+            reason: "self-intersection",
+            regionIds: [r.regionId],
+            observed: 0,
+            required: 0,
+            detail: `${hits.length} self-intersection(s) at segment ${hits[0].segA}/${hits[0].segB}`,
+          });
+        }
+      }
+      continue;
     }
     records.push({ id: r.regionId, ring, minX, minY, maxX, maxY });
   }
@@ -190,6 +238,15 @@ export function validateRegions(regions: readonly RegionGeometry[], options: Val
     computationTime: elapsed,
     pairsChecked,
   };
+}
+
+/** Signed area (shoelace), used only for the degeneracy test. */
+function signedArea(ring: readonly Vec2[]): number {
+  let sum = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    sum += (ring[j].x - ring[i].x) * (ring[j].y + ring[i].y);
+  }
+  return sum / 2;
 }
 
 /** AABB gap helper (0 when overlapping). */

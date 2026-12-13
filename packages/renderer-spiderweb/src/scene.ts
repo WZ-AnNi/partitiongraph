@@ -1,4 +1,4 @@
-import { NodeFlag, type GraphSnapshot, type RegionGeometry } from "@partitiongraph/core";
+import { NodeFlag, type RegionGeometry } from "@partitiongraph/core";
 import type { RenderFrame, RendererTheme } from "@partitiongraph/renderer";
 import { parseColor, packRGBA, withAlpha } from "./colors.js";
 import { triangulateRing } from "./triangulate.js";
@@ -569,7 +569,3 @@ export class SceneBuilder {
   }
 }
 
-/** Fill the hit arrays' first frame cheaply from a snapshot (used before any frame). */
-export function nodeCountOf(graph: GraphSnapshot): number {
-  return graph.nodeCount;
-}

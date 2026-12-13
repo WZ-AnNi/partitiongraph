@@ -1,6 +1,0 @@
-packages:
-  - "packages/*"
-  - "benchmark"
-  - "playground"
-  - "crate/*"
-  - "!**/test/**"

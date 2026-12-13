@@ -107,7 +107,7 @@ export function analyse(results: readonly ScenarioResult[]): Finding[] {
 
   // Backend vs hand-written renderer value judgement.
   const pixiRuns = valid.filter((r) => r.backend === "pixi");
-  const libRuns = valid.filter((r) => r.backend === "sigma" || r.backend === "g6");
+  const libRuns = valid.filter((r) => r.backend === "sigma");
   findings.push({
     question: "Is a custom PixiJS renderer worth it?",
     answer: pixiRuns.length === 0

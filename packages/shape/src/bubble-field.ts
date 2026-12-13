@@ -1,4 +1,4 @@
-import type { ClusterState, NodeView, Vec2, AABB } from "@partitiongraph/core";
+import type { ClusterState, NodeView, AABB } from "@partitiongraph/core";
 import { ScalarField } from "./scalar-field.js";
 
 /**
@@ -27,28 +27,18 @@ import { ScalarField } from "./scalar-field.js";
  *    form a connected blob; sigma scales with `sqrt(clusterArea / memberCount)`.
  */
 
-/** Precomputed exponential table: t in [-4.65, 0] mapped to 256 entries. */
-const EXP_TABLE_BITS = 8;
-const EXP_TABLE_SIZE = 1 << EXP_TABLE_BITS;
-const EXP_TABLE = new Float32Array(EXP_TABLE_SIZE + 1);
+/**
+ * Kernel cutoff: samples with t = -d^2/(2 sigma^2) below this are treated as
+ * zero. The 256-entry exp lookup table that used to live here became dead when the
+ * splat switched to separable exact exponentials (one exp per row/column); only the
+ * cutoff is still needed.
+ */
 const EXP_T_MIN = -4.65;
-const EXP_T_MAX = 0;
-for (let i = 0; i <= EXP_TABLE_SIZE; i++) {
-  const t = EXP_T_MIN + ((EXP_T_MAX - EXP_T_MIN) * i) / EXP_TABLE_SIZE;
-  EXP_TABLE[i] = Math.exp(t);
-}
-const EXP_SCALE = EXP_TABLE_SIZE / (EXP_T_MAX - EXP_T_MIN);
 
-function fastExp(t: number): number {
-  if (t <= EXP_T_MIN) return 0;
-  if (t >= EXP_T_MAX) return 1;
-  const f = (t - EXP_T_MIN) * EXP_SCALE;
-  const i = f | 0;
-  const frac = f - i;
-  const a = EXP_TABLE[i];
-  const b = EXP_TABLE[i + 1];
-  return a + (b - a) * frac;
-}
+// Reusable 1-D Gaussian factor buffers (the splat is separable). Grown, never
+// shrunk; a module instance is single-threaded per worker.
+let scratchRow = new Float64Array(0);
+let scratchCol = new Float64Array(0);
 
 export interface BubbleFieldOptions {
   /** Base influence radius multiplier applied to node radius. */
@@ -139,11 +129,22 @@ export function buildBubbleField(
   const baseSigma = Math.max(4, Math.sqrt(areaPerNode) * 0.55);
   const sigma = baseSigma * sigmaScale;
   const invTwoSigmaSq = 1 / (2 * sigma * sigma);
-  const reachCellsX = Math.min(cols, Math.ceil((3 * sigma) / stepX));
-  const reachCellsY = Math.min(rows, Math.ceil((3 * sigma) / stepY));
   const values = field.values;
 
   // Splat every node's Gaussian into its local window.
+  //
+  // The Gaussian is SEPARABLE: exp(-(dx^2+dy^2)/2s^2) = expX(dx) * expY(dy).
+  // Evaluating it as a 2D function costs one exp per cell; evaluating the two 1D
+  // factors once per row/column and multiplying them costs a handful of exps plus
+  // one multiply per cell. On the real 5k/30-cluster graph this is the difference
+  // between ~170 exps and ~26 per node.
+  // Match the historical support exactly: a ceiled (3-sigma / step) window around
+  // the node's rounded cell, with a per-sample cutoff at EXP_T_MIN. Truncating at
+  // an exact 3-sigma radius instead measurably changes the iso level (the tail sum
+  // is ~1% per node) and shifted a real contour into a self-intersection.
+  const reachCellsX = Math.min(cols, Math.ceil((3 * sigma) / stepX));
+  const reachCellsY = Math.min(rows, Math.ceil((3 * sigma) / stepY));
+  const minD2 = EXP_T_MIN / -invTwoSigmaSq;
   for (const node of members) {
     const weight = nodeWeight * Math.max(0.25, node.radius / 4);
     const ci = Math.round((node.x - bounds.minX) / stepX);
@@ -152,18 +153,33 @@ export function buildBubbleField(
     const i1 = Math.min(cols - 1, ci + reachCellsX);
     const j0 = Math.max(0, cj - reachCellsY);
     const j1 = Math.min(rows - 1, cj + reachCellsY);
+    const ni = i1 - i0 + 1;
+    const nj = j1 - j0 + 1;
+    if (scratchRow.length < ni) scratchRow = new Float64Array(ni);
+    if (scratchCol.length < nj) scratchCol = new Float64Array(nj);
+    const rf = scratchRow;
+    const cf = scratchCol;
+    // Separable 1-D factors: exp(-(dx^2+dy^2)/2s^2) = expX(dx) * expY(dy).
+    // One exp per row plus one per column, then a multiply per cell, instead of one
+    // exp per cell (~170 -> ~26 per node at the default resolution).
+    for (let i = i0; i <= i1; i++) {
+      const dx = bounds.minX + i * stepX - node.x;
+      rf[i - i0] = Math.exp(-dx * dx * invTwoSigmaSq);
+    }
     for (let j = j0; j <= j1; j++) {
-      const wy = bounds.minY + j * stepY;
-      const dy = wy - node.y;
-      const dy2 = dy * dy;
+      const dy = bounds.minY + j * stepY - node.y;
+      cf[j - j0] = Math.exp(-dy * dy * invTwoSigmaSq) * weight;
+    }
+    for (let j = j0; j <= j1; j++) {
       const rowBase = j * cols;
+      const cy = cf[j - j0];
+      const wy = bounds.minY + j * stepY - node.y;
+      const wy2 = wy * wy;
       for (let i = i0; i <= i1; i++) {
-        const wx = bounds.minX + i * stepX;
-        const dx = wx - node.x;
-        const d2 = dx * dx + dy2;
-        const t = -d2 * invTwoSigmaSq;
-        if (t < EXP_T_MIN) continue;
-        values[rowBase + i] += weight * fastExp(t);
+        const wx = bounds.minX + i * stepX - node.x;
+        // Per-sample cutoff, identical to the original field.
+        if (wx * wx + wy2 > minD2) continue;
+        values[rowBase + i] += rf[i - i0] * cy;
       }
     }
   }
@@ -211,5 +227,3 @@ export function evaluateBubbleFieldAt(
   }
   return sum;
 }
-
-export { fastExp };

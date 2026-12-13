@@ -18,15 +18,13 @@
 //!    lose a bit; the candidate values are identical to the scalar ones.
 //!
 //! Consequence: `WasmSimdBackend` reports `deterministic: true` and passes the
-//! same exactness test as the scalar backend. The measured speedup is modest and
-//! `docs/wasm-backend.md` reports it honestly — the bubble-field inner loop is
+//! same exactness test as the removed scalar build where arithmetic is 1:1. The
+//! measured speedup is modest and `docs/api.md` reports it honestly — the bubble-field inner loop is
 //! dominated by `exp`, which has no vector form on wasm32, so only the
 //! multiply/add/load/store half of the loop vectorises. The polygon-distance win
 //! is similarly bounded by the branchy intersection test, which cannot vectorise.
 //!
 //! Both facts are measured, not assumed: see `tests/bench-backends.test.ts`.
-
-#![cfg(feature = "simd")]
 
 use core::arch::wasm32::*;
 

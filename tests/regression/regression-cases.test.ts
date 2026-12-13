@@ -6,7 +6,6 @@ import {
   rectangle,
   ringRingDistance,
   signedArea,
-  type Ring,
   type Vec2,
 } from "@partitiongraph/geometry";
 import { marchingSquares, ScalarField } from "@partitiongraph/shape/internal";
@@ -90,7 +89,7 @@ describe("regression: separation direction inversion", () => {
     // each other and never converged.
     const a = asRegion(1, rectangle(0, 0, 20, 20));
     const b = asRegion(2, rectangle(5, 0, 25, 20));
-    const res = solveSeparation([a, b], 4, { maxIterations: 200, timeBudgetMs: 200 });
+    const res = solveSeparation([a, b], 4, { maxIterations: 200 });
     expect(res.validation.valid).toBe(true);
   });
 });

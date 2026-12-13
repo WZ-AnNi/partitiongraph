@@ -2,6 +2,7 @@ import type { ClusterState, GraphSnapshot, Viewport } from "@partitiongraph/core
 import {
   BaseRendererAdapter,
   DEFAULT_THEME,
+  NodeHoverTracker,
   type RenderFrame,
   type RendererAdapter,
   type RendererCapabilities,
@@ -74,8 +75,6 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
   private lastViewportKey = "";
   private lastThemeKey = "";
   private lastShowHard = false;
-  /** Scene revision already resident in the GPU buffers (-1 = nothing uploaded). */
-  private uploadedRevision = -1;
   /** Graph version whose content is resident in the GPU buffers. */
   private uploadedVersion = -1;
   /** Graph version whose scene arrays were last built. */
@@ -97,6 +96,8 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
   private downY = 0;
   private movedWhileDown = false;
   private readonly bound: Array<readonly [string, EventListener]> = [];
+  /** Deduplicated hover state; emits only when the hovered node changes. */
+  private readonly hover = new NodeHoverTracker((id, x, y) => this.handlers.onNodeHover?.(id, x, y));
 
   constructor(options: SpiderwebOptions = {}) {
     super();
@@ -152,7 +153,6 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     this.builder.reset();
     this.lastVersion = -1;
     this.lastRegionKey = "";
-    this.uploadedRevision = -1;
     this.lastClusters = [];
     this.labelLayer?.clear();
     // Node ids live here (the GPU scene stores positions only, for bandwidth).
@@ -289,7 +289,6 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
       },
       { upload }
     );
-    this.uploadedRevision = scene.revision;
     this.uploadedVersion = frame.version;
     this.uploadedEdgeTopology = scene.edgeTopology;
     this.labelLayer?.draw(this.lastClusters, frame.viewport, theme);
@@ -440,6 +439,7 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     add("pointermove", this.onPointerMove as EventListener);
     add("pointerup", this.onPointerUp as EventListener);
     add("pointerleave", this.onPointerUp as EventListener);
+    add("pointerleave", this.onPointerLeaveHover as EventListener);
   }
 
   private detachListeners(): void {
@@ -497,6 +497,19 @@ export class SpiderwebAdapter extends BaseRendererAdapter {
     }
     this.lastPointerX = x;
     this.lastPointerY = y;
+    if (this.draggingId === null && !this.panning) {
+      const wx = screenToWorldX(this.viewport, x);
+      const wy = screenToWorldY(this.viewport, y);
+      this.hover.update(this.hitTest(wx, wy), wx, wy);
+    }
+  };
+
+  private onPointerLeaveHover = (): void => {
+    if (this.destroyed) return;
+    this.hover.clear(
+      screenToWorldX(this.viewport, this.lastPointerX),
+      screenToWorldY(this.viewport, this.lastPointerY)
+    );
   };
 
   private onPointerUp = (ev: PointerEvent): void => {

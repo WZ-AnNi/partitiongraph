@@ -2,8 +2,8 @@
  * Public API of @partitiongraph/geometry.
  *
  * A deliberately small surface: the primitives other packages and applications actually
- * consume. The full helper set lives on `@partitiongraph/geometry/internal` for in-repo
- * use and is not part of the supported API.
+ * consume. Everything else in this package is module-private: there is no
+ * `@partitiongraph/geometry/internal` entry point.
  */
 
 export type { AABB } from "./aabb.js";

@@ -26,11 +26,10 @@ import type { GraphSnapshot } from "@partitiongraph/renderer";
  * the compute layer against the real dataset without faking a synchronous GPU call.
  */
 
-export type ComputeKind = "auto" | "typescript" | "wasm" | "wasm-simd" | "webgpu";
+export type ComputeKind = "auto" | "typescript" | "wasm-simd" | "webgpu";
 
 const LABELS: Record<ComputeKind, string> = {
   typescript: "TypeScript (inline, default)",
-  wasm: "Rust / WASM",
   "wasm-simd": "Rust / WASM SIMD",
   webgpu: "WebGPU compute",
   auto: "Auto (scheduler)",
@@ -235,9 +234,6 @@ export class ComputePanel {
     try {
       if (kind === "typescript") {
         backend = new TypeScriptBackend();
-      } else if (kind === "wasm") {
-        const m = await import("@partitiongraph/compute-wasm");
-        backend = m.createWasmBackend();
       } else if (kind === "wasm-simd") {
         const m = await import("@partitiongraph/compute-wasm");
         backend = m.createWasmSimdBackend();
@@ -269,7 +265,7 @@ export class ComputePanel {
   }
 
   private async prepareAuto(): Promise<void> {
-    for (const k of ["typescript", "wasm", "wasm-simd", "webgpu"] as ComputeKind[]) {
+    for (const k of ["typescript", "wasm-simd", "webgpu"] as ComputeKind[]) {
       await this.ensure(k);
     }
   }

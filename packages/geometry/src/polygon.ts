@@ -23,20 +23,6 @@ import {
 export type Ring = Vec2[];
 export type Polygon = Ring[];
 
-/** A polygon with its cached measurements. */
-export interface PolygonMetrics {
-  /** Signed area of the outer ring minus holes. Positive for CCW outer ring. */
-  readonly area: number;
-  /** Sum of all ring perimeters. */
-  readonly perimeter: number;
-  /** Area-weighted centroid of the outer ring. */
-  readonly centroid: Vec2;
-  /** Bounding box. */
-  readonly bounds: AABB;
-  /** Number of vertices across all rings. */
-  readonly vertexCount: number;
-}
-
 // ---------------------------------------------------------------------------
 // Ring construction / normalisation
 // ---------------------------------------------------------------------------
@@ -182,25 +168,6 @@ export function polygonArea(poly: Polygon): number {
   return total;
 }
 
-export function polygonPerimeter(poly: Polygon): number {
-  let total = 0;
-  for (const ring of poly) total += perimeter(ring);
-  return total;
-}
-
-export function polygonMetrics(poly: Polygon): PolygonMetrics {
-  const outer = poly[0] ?? [];
-  let vertexCount = 0;
-  for (const r of poly) vertexCount += r.length;
-  return {
-    area: polygonArea(poly),
-    perimeter: polygonPerimeter(poly),
-    centroid: centroid(outer),
-    bounds: polygonBounds(poly),
-    vertexCount,
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Predicates
 // ---------------------------------------------------------------------------
@@ -275,20 +242,6 @@ export function pointOnRingBoundary(p: Vec2, ring: readonly Vec2[], tol = 1e-7):
 }
 
 /** True when every vertex of `inner` is inside `outer` and no edges cross. */
-export function ringContainsRing(outer: readonly Vec2[], inner: readonly Vec2[]): boolean {
-  for (const p of inner) if (!pointInRing(p, outer)) return false;
-  return !ringsProperlyIntersect(outer, inner);
-}
-
-export function polygonContainsPolygon(outer: Polygon, inner: Polygon): boolean {
-  if (outer.length === 0 || inner.length === 0) return false;
-  if (!ringContainsRing(outer[0], inner[0])) return false;
-  for (let i = 1; i < inner.length; i++) {
-    if (!ringContainsRing(outer[0], inner[i])) return false;
-  }
-  return true;
-}
-
 // ---------------------------------------------------------------------------
 // Segment / ring intersection helpers
 // ---------------------------------------------------------------------------
@@ -354,24 +307,6 @@ export function segmentIntersection(a: Vec2, b: Vec2, c: Vec2, d: Vec2): Segment
 /** Fast boolean segment intersection (touching counts). */
 export function segmentsIntersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
   return segmentIntersection(a, b, c, d) !== null;
-}
-
-/** Does any edge of ring A properly cross any edge of ring B? */
-export function ringsProperlyIntersect(a: readonly Vec2[], b: readonly Vec2[]): boolean {
-  const na = a.length;
-  const nb = b.length;
-  for (let i = 0; i < na; i++) {
-    const a0 = a[i];
-    const a1 = a[(i + 1) % na];
-    for (let j = 0; j < nb; j++) {
-      const b0 = b[j];
-      const b1 = b[(j + 1) % nb];
-      const hit = segmentIntersection(a0, a1, b0, b1);
-      if (hit && !hit.collinear) return true;
-      if (hit && hit.collinear && hit.proper) return true;
-    }
-  }
-  return false;
 }
 
 export interface SelfIntersection {
@@ -529,18 +464,6 @@ export function rectangle(x0: number, y0: number, x1: number, y1: number): Ring 
     { x: x1, y: y1 },
     { x: x0, y: y1 },
   ];
-}
-
-export function scaleRing(ring: readonly Vec2[], sx: number, sy: number, origin: Vec2 = { x: 0, y: 0 }): Ring {
-  return ring.map((p) => ({ x: origin.x + (p.x - origin.x) * sx, y: origin.y + (p.y - origin.y) * sy }));
-}
-
-export function translateRing(ring: readonly Vec2[], dx: number, dy: number): Ring {
-  return ring.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-}
-
-export function reverseRing(ring: readonly Vec2[]): Ring {
-  return ring.slice().reverse().map((p) => ({ x: p.x, y: p.y }));
 }
 
 /**

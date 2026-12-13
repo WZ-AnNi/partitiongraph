@@ -43,6 +43,7 @@ export {
   DATASET_SCALES,
   fittingViewport,
   generateDataset,
+  generateScale,
   verifyDataset,
 } from "./dataset.js";
 export type {

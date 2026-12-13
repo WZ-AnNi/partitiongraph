@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildContour } from "@partitiongraph/shape"
-import { ScalarField, buildBubbleField, marchingSquares, smoothCatmullRom, smoothBSpline, adaptiveResample, clampContourToBoundary, simplifyRing, evaluateBubbleFieldAt, ringArea } from "@partitiongraph/shape/internal";
+import { ScalarField, buildBubbleField, marchingSquares, smoothCatmullRom, smoothBSpline, adaptiveResample, clampContourToBoundary, evaluateBubbleFieldAt, ringArea } from "@partitiongraph/shape/internal";
 import { findSelfIntersections, pointInPolygon, rectangle, type Ring } from "@partitiongraph/geometry";
 import type { ClusterState, NodeView, Vec2 } from "@partitiongraph/core";
 
@@ -208,16 +208,6 @@ describe("Smoothing", () => {
     }
   });
 
-  it("simplifyRing preserves the shape", () => {
-    const circle: Vec2[] = [];
-    for (let i = 0; i < 200; i++) {
-      const a = (i / 200) * Math.PI * 2;
-      circle.push({ x: Math.cos(a) * 100, y: Math.sin(a) * 100 });
-    }
-    const simp = simplifyRing(circle, 1.5);
-    expect(simp.length).toBeLessThan(circle.length);
-    expect(Math.abs(ringArea(simp) - ringArea(circle)) / Math.abs(ringArea(circle))).toBeLessThan(0.05);
-  });
 });
 
 describe("Contour pipeline", () => {

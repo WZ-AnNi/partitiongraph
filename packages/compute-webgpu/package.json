@@ -27,7 +27,7 @@
   ],
   "scripts": {
     "build": "tsdown",
-    "test": "vitest run tests/bubble-field.gpu.test.ts"
+    "test": "vitest run ../../tests/compute-webgpu/bubble-field.gpu.test.ts"
   },
   "dependencies": {
     "@partitiongraph/compute": "*"

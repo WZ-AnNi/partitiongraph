@@ -22,15 +22,10 @@ import { createGeometryWorkerClient } from "./geometry-worker";
  * listed explicitly.
  */
 
-type BackendName = "sigma" | "g6" | "pixi" | "spiderweb";
-
-interface AdapterModule {
-  createAdapter: () => RendererAdapter;
-}
+type BackendName = "sigma" | "pixi" | "spiderweb";
 
 const BACKEND_LABELS: Record<BackendName, string> = {
   sigma: "Sigma.js",
-  g6: "AntV G6",
   pixi: "PixiJS",
   spiderweb: "Spiderweb GPU",
 };
@@ -67,15 +62,14 @@ let lastSimTickMs = 0;
 /** Remaining warm-up ticks reported by the worker (0 = live). */
 let simWarmupRemaining = 0;
 /** Currently highlighted node (click-to-select), or null. */
-let selectedNodeId: number | null = null;
 let prevSelected: number | null = null;
 let datasetMeta: { checksum: number; nodes: number; edges: number; clusters: number } | null = null;
 
 const fps = new FpsMeter();
-let rafHandle = 0;
 let running = true;
+/** Animation pause: stops scheduling frames and pauses the decoupled simulation worker. */
+let paused = false;
 let benchRunning = false;
-let benchStopRequested = false;
 /** Bumped whenever a presentation switch changes, so the next frame is a full redraw. */
 let displayEpoch = 0;
 let lastDisplayEpoch = -1;
@@ -106,6 +100,8 @@ const els = {
   runCompute: document.getElementById("run-compute") as HTMLButtonElement,
   computeStatus: document.getElementById("compute-status")!,
   computeResults: document.getElementById("compute-results")!,
+  pauseAnim: document.getElementById("pause-animation") as HTMLButtonElement,
+  hoverReadout: document.getElementById("hover-readout")!,
 };
 
 /** Lazy backend loading so a broken backend cannot break the whole playground. */
@@ -113,10 +109,6 @@ async function loadAdapter(name: BackendName): Promise<RendererAdapter> {
   switch (name) {
     case "sigma": {
       const mod = await import("@partitiongraph/renderer-sigma");
-      return mod.createAdapter();
-    }
-    case "g6": {
-      const mod = await import("@partitiongraph/renderer-g6");
       return mod.createAdapter();
     }
     case "pixi": {
@@ -149,7 +141,6 @@ function buildDataset(): void {
   const seed = Number(els.seed.value) || 12345;
   const spec = DATASET_SCALES[scale];
   const ds = generateDataset({ scale, nodes: spec.nodes, edges: spec.edges, clusters: spec.clusters, seed });
-  selectedNodeId = null;
   prevSelected = null;
   simAdapter.setSelected(null);
   datasetMeta = {
@@ -185,7 +176,7 @@ function buildDataset(): void {
 
 
 /** Pack a dataset into the transferable buffers the simulation worker expects. */
-function startSimulationWorker(ds: ReturnType<typeof generateDataset>): void {
+function startSimulationWorker(_ds: ReturnType<typeof generateDataset>): void {
   simClient?.dispose();
   simClient = new SimulationWorkerClient();
   simReady = false;
@@ -239,6 +230,8 @@ async function mountBackend(name: BackendName): Promise<void> {
   els.host.innerHTML = "";
   if (!engine) buildDataset();
   currentBackend = name;
+  els.hoverReadout.hidden = true;
+  els.hoverReadout.textContent = "";
   for (const btn of els.rendererButtons.querySelectorAll("button")) {
     btn.classList.toggle("active", (btn as HTMLButtonElement).dataset.backend === name);
   }
@@ -250,7 +243,6 @@ async function mountBackend(name: BackendName): Promise<void> {
         onNodeClick: (id: number | null) => {
           // Click-to-select. The renderer already hit-tests; this only records which node
           // is highlighted so the scene can paint it with nodeColorSelected.
-          selectedNodeId = id;
           if (decoupledEnabled) {
             // Worker frames carry their own flags, so the overlay lives in the adapter.
             simAdapter.setSelected(id);
@@ -264,6 +256,21 @@ async function mountBackend(name: BackendName): Promise<void> {
             }
           }
           prevSelected = id;
+        },
+        onNodeHover: (id: number | null, x: number, y: number) => {
+          // Hover readout: the adapter reports only transitions, so this is cheap even
+          // at pointer-move rate. Coordinates are world units.
+          const el = els.hoverReadout;
+          if (id === null) {
+            el.hidden = true;
+            el.textContent = "";
+            return;
+          }
+          const cluster = engine?.graph.hasNode(id) ? engine.graph.getNodeCluster(id) : null;
+          el.hidden = false;
+          el.textContent = cluster === null
+            ? `node ${id} · (${x.toFixed(1)}, ${y.toFixed(1)})`
+            : `node ${id} · cluster ${cluster} · (${x.toFixed(1)}, ${y.toFixed(1)})`;
         },
         onDragStart: (id: number) => {
           // Decoupled: the worker owns the graph, so the drag must be forwarded there.
@@ -429,8 +436,8 @@ let frameBusy = false;
  * an Auto route that resolves to TypeScript) the loop stays fully synchronous.
  */
 function animate(): void {
-  if (!running) return;
-  rafHandle = requestAnimationFrame(() => animate());
+  if (!running || paused) return;
+  requestAnimationFrame(() => animate());
   if (!engine || !adapter) return;
 
   fps.tick();
@@ -542,7 +549,7 @@ interface BenchRow {
 const benchSamples: number[] = [];
 const benchResults: BenchRow[] = [];
 
-function collectBenchSample(f: ReturnType<PartitionGraphEngine["tick"]>): void {
+function collectBenchSample(_f: ReturnType<PartitionGraphEngine["tick"]>): void {
   benchSamples.push(fps.frameTimeMs);
   if (benchSamples.length >= 180) finishBench();
 }
@@ -660,6 +667,17 @@ function setupUi(): void {
     els.scenario.appendChild(opt);
   }
 
+  els.pauseAnim.addEventListener("click", () => {
+    paused = !paused;
+    els.pauseAnim.textContent = paused ? "Resume" : "Pause";
+    if (paused) {
+      simClient?.pause();
+    } else {
+      if (decoupledEnabled) simClient?.run(-1);
+      requestAnimationFrame(() => animate());
+    }
+  });
+
   els.spacing.addEventListener("input", () => {
     els.spacingOut.textContent = els.spacing.value;
     const spacing = Number(els.spacing.value);
@@ -724,13 +742,11 @@ function setupUi(): void {
   els.startBench.addEventListener("click", () => {
     benchSamples.length = 0;
     benchRunning = true;
-    benchStopRequested = false;
     els.startBench.disabled = true;
     els.stopBench.disabled = false;
   });
 
   els.stopBench.addEventListener("click", () => {
-    benchStopRequested = true;
     finishBench();
   });
 

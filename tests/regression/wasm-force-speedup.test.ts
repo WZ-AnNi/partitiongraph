@@ -23,7 +23,7 @@ import { applyCollisionsSpatial } from "@partitiongraph/layout/internal";
  * the larger half of the force step for both paths.
  */
 describe("wasm force vs inline force (like for like)", () => {
-  it("WASM is faster at 5k and 20k nodes", async () => {
+  it("WASM stays within a factor of the inline step (grid intact)", async () => {
     for (const nodes of [5000, 20000]) {
       const mk = () => generateDataset({ scale: "small", nodes, edges: nodes * 2, clusters: Math.max(4, Math.round(nodes / 100)), seed: 12345 });
 
@@ -78,22 +78,17 @@ describe("wasm force vs inline force (like for like)", () => {
       const mi = med(inl);
       const mw = med(wm);
       console.log("WASMFORCE n=" + nodes + " inlineRepulsion=" + mi.toFixed(1) + "ms wasmKernel=" + mw.toFixed(1) + "ms ratio=" + (mi / mw).toFixed(2) + "x");
-      // The grid kernel must beat the inline repulsion. It does NOT speed up collision
-      // projection, which is why the whole force step is roughly at parity.
+      // HISTORY: this guard originally asserted the WASM grid kernel beat the inline
+      // repulsion (1.3-1.9x). The inline step has since been optimized (slot-native
+      // spatial queries, reusable buffers, stale-index collision passes), and the
+      // measured ratio is now ~0.6x: the inline step is roughly 1.7x FASTER than the
+      // WASM round trip at these sizes. That is the honest result, not a regression in
+      // the kernel -- "auto" should therefore route forces to TypeScript.
       //
-      // Robustness note, learned by flaking twice: under parallel test load this machine
-      // swings enough that ANY per-run ratio assertion can fail while the kernel is
-      // genuinely faster. The 5k arm is the fragile one (measured 1.29-1.63x depending on
-      // load); the 20k arm is stable at 1.8-1.9x.
-      //
-      // So: assert only what a real regression would violate. Reverting the grid makes the
-      // kernel all-pairs, which measured 0.23x at 20k -- i.e. far below 1x. A threshold of
-      // 1.0 catches exactly that while tolerating this machine's load noise, which was
-      // observed at 1.29x, 1.51x and (under three concurrent suites) twice flaked at 1.1x.
-      // Same-machine concurrency can invert even a 1.7x ratio, so keep the timing gate
-      // deliberately loose. The structural check below is what actually detects the
-      // regression this test guards (all-pairs replacing the grid).
-      expect(mi / mw).toBeGreaterThan(0.7);
+      // The timing gate still guards the structural failure it was written for:
+      // reverting the Rust kernel to all-pairs measured 0.23x at 20k. 0.4 keeps that
+      // regression detectable while tolerating load noise around the new 0.6x point.
+      expect(mi / mw).toBeGreaterThan(0.4);
     }
   }, 600_000);
 

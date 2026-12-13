@@ -46,10 +46,34 @@
         "./packages/compute-webgpu/src/index.ts"
       ],
       "@partitiongraph/compute-wasm": [
-        "./crate/compute-wasm/src/index.ts"
+        "./packages/compute-wasm/src/index.ts"
       ],
       "@partitiongraph/spiderweb": [
         "./packages/renderer-spiderweb/src/index.ts"
+      ],
+      "@partitiongraph/core/internal": [
+        "./packages/core/src/internal.ts"
+      ],
+      "@partitiongraph/spatial/internal": [
+        "./packages/spatial/src/internal.ts"
+      ],
+      "@partitiongraph/shape/internal": [
+        "./packages/shape/src/internal.ts"
+      ],
+      "@partitiongraph/constraint/internal": [
+        "./packages/constraint/src/internal.ts"
+      ],
+      "@partitiongraph/layout/internal": [
+        "./packages/layout/src/internal.ts"
+      ],
+      "@partitiongraph/engine/internal": [
+        "./packages/engine/src/internal.ts"
+      ],
+      "@partitiongraph/compute/internal": [
+        "./packages/compute/src/internal.ts"
+      ],
+      "@partitiongraph/compute-webgpu/internal": [
+        "./packages/compute-webgpu/src/internal.ts"
       ]
     },
     "lib": [
@@ -63,7 +87,6 @@
     "packages/*/src/**/*.ts",
     "benchmark/src/**/*.ts",
     "playground/src/**/*.ts",
-    "crate/compute-wasm/src/**/*.ts",
     "tests/**/*.ts",
     "scripts/**/*.ts"
   ],

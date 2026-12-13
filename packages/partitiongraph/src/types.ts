@@ -16,7 +16,7 @@ import type { PartitionGraphEngine } from "@partitiongraph/engine";
 import type { RendererAdapter, RendererTheme } from "@partitiongraph/renderer";
 
 /** Supported renderer backends. */
-export type RendererName = "spiderweb" | "pixi" | "sigma" | "g6";
+export type RendererName = "spiderweb" | "pixi" | "sigma";
 
 /** Per-frame statistics handed to {@link PartitionGraphOptions.onFrame}. */
 export interface FrameStats {
@@ -70,6 +70,12 @@ export interface PartitionGraphOptions {
   /** Called after every rendered frame. */
   readonly onFrame?: (stats: FrameStats) => void;
 
+  /**
+   * Pointer hover changed: a node was entered (`nodeId`) or every node was left
+   * (`null`), at world position (x, y). Fires only on transitions.
+   */
+  readonly onNodeHover?: (nodeId: number | null, x: number, y: number) => void;
+
   /** Called for frame or adapter failures instead of throwing into the rAF loop. */
   readonly onError?: (error: Error) => void;
 }
@@ -102,8 +108,26 @@ export interface PartitionGraphApp {
   /** Start the frame loop (idempotent). */
   start(): void;
 
-  /** Stop the frame loop. */
+  /** Stop the frame loop. The simulation worker is left running. */
   stop(): void;
+
+  /**
+   * Pause animation: stop the frame loop AND pause the simulation worker, keeping
+   * the current graph and rendering state. Use {@link resume} to continue. Idempotent.
+   */
+  pause(): void;
+
+  /** Resume after {@link pause}; no-op unless paused. */
+  resume(): void;
+
+  /** True while the frame loop is paused. */
+  readonly paused: boolean;
+
+  /** True while frames are being scheduled (false when paused or stopped). */
+  readonly running: boolean;
+
+  /** Node id currently under the pointer, or null. Updated by adapter hover events. */
+  readonly hoveredNode: number | null;
 
   /** Render exactly one frame synchronously. */
   renderOnce(): void;

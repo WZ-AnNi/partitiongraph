@@ -55,8 +55,6 @@ export interface ContourStyle {
   readonly maxSegmentLength?: number;
   /** Spline family. `auto` = Catmull-Rom with B-spline fallback. */
   readonly spline?: "catmull-rom" | "bspline" | "auto";
-  /** Simplify the contour to at most this many vertices (0 = no limit). */
-  readonly maxVertices?: number;
 }
 
 export interface ContourPipelineResult {
@@ -113,6 +111,66 @@ export function buildContour(request: ContourRequest): ContourPipelineResult {
   const outer = pickOuterRing(ms);
   if (!outer) return emptyResult(request, bubble.field, iso);
 
+  // A single published ring cannot represent a disconnected level set (multi-lobe
+  // clusters, invariant G9) -- and a low adaptive level can make the level set open
+  // at the field border, so marching squares keeps only a fragment and most nodes
+  // fall outside their own contour (sparse-cloud defect: 1 of 12 contained). Both
+  // cases fall back to the convex hull of the member positions: simple, contains
+  // every node by construction, and still clamped into the hard boundary.
+  const memberPts: Vec2[] = [];
+  forEachMemberPoint(request, (x, y) => memberPts.push({ x, y }));
+  let fallbackToHull = ms.outers.length > 1;
+  if (!fallbackToHull && memberPts.length > 0) {
+    // Cheap probe: test the extreme members (the likeliest to be cut off). Two or
+    // more outside means the picked ring is a fragment, not the cloud.
+    let pMinX = memberPts[0];
+    let pMaxX = memberPts[0];
+    let pMinY = memberPts[0];
+    let pMaxY = memberPts[0];
+    for (const p of memberPts) {
+      if (p.x < pMinX.x) pMinX = p;
+      if (p.x > pMaxX.x) pMaxX = p;
+      if (p.y < pMinY.y) pMinY = p;
+      if (p.y > pMaxY.y) pMaxY = p;
+    }
+    let extremeOutside = 0;
+    for (const p of [pMinX, pMaxX, pMinY, pMaxY]) if (!pointInRingLocal(p, outer)) extremeOutside++;
+    if (extremeOutside > 0) {
+      // Full count only in the suspicious case: if a large fraction of the cloud is
+      // outside the picked ring, the level set was open/fragmented. A couple of rim
+      // samples outside is normal and must keep the organic spline.
+      let outside = 0;
+      for (const p of memberPts) if (!pointInRingLocal(p, outer)) outside++;
+      // Half is the line: above it the "contour" is a fragment, below it the organic
+      // ring is merely a tight fit (rim nodes slightly outside is normal and the
+      // spline is preferable visually).
+      if (outside / memberPts.length > 0.5) fallbackToHull = true;
+    }
+  }
+  if (fallbackToHull) {
+    const hull = convexHullOf(memberPts);
+    if (hull.length >= 3) {
+      let contour = hull;
+      let clampedCount = 0;
+      if (request.hardBoundary.length >= 3) {
+        const cl = clampContourToBoundary(hull, request.hardBoundary);
+        contour = cl.contour;
+        clampedCount = cl.clampedCount;
+      }
+      if (signedArea2(contour) < 0) contour.reverse();
+      return {
+        contour,
+        clampedCount,
+        splineUsed: "none",
+        insideBoundary:
+          request.hardBoundary.length < 3 || ringInsideRing(contour, request.hardBoundary),
+        rawRings: ms.rings,
+        fieldBounds: bubble.bounds,
+        isoLevel: iso,
+      };
+    }
+  }
+
   const resampled = adaptiveResample(outer, maxSegmentLength);
   const splinePref = style.spline ?? "auto";
 
@@ -153,10 +211,6 @@ export function buildContour(request: ContourRequest): ContourPipelineResult {
   // Ensure CCW orientation for outer contours.
   if (signedArea2(contour) < 0) contour.reverse();
 
-  if (style.maxVertices && contour.length > style.maxVertices) {
-    contour = decimateRing(contour, style.maxVertices);
-  }
-
   const insideBoundary = request.hardBoundary.length < 3 || ringInsideRing(contour, request.hardBoundary);
 
   return {
@@ -170,14 +224,22 @@ export function buildContour(request: ContourRequest): ContourPipelineResult {
   };
 }
 
-/** Cluster member positions, taken from the node views (not from cluster.members ids). */
-function memberPoints(request: ContourRequest): Vec2[] {
-  const out: Vec2[] = [];
-  const wanted = new Set(request.cluster.members);
-  for (const n of request.nodes) {
-    if (wanted.has(n.id)) out.push({ x: n.x, y: n.y });
+/**
+ * Iterate this cluster's member positions.
+ *
+ * The engine passes the exact member views in `fieldOptions.members`, so this is
+ * O(members). The fallback (filter the full node array by cluster id) stays for
+ * callers that do not have the member list; it is O(all nodes) *per cluster*, which
+ * at 30 clusters / 5k nodes is 150k pointless comparisons per frame.
+ */
+function forEachMemberPoint(request: ContourRequest, fn: (x: number, y: number) => void): void {
+  const provided = request.fieldOptions?.members;
+  if (provided !== undefined) {
+    for (const n of provided) fn(n.x, n.y);
+    return;
   }
-  return out;
+  const wanted = new Set(request.cluster.members);
+  for (const n of request.nodes) if (wanted.has(n.id)) fn(n.x, n.y);
 }
 
 /** Field value at a world point as a fraction of the peak (nearest sample). */
@@ -204,17 +266,17 @@ function chooseIsoLevel(
   opts: { adaptive: boolean; top: number; floor: number }
 ): number {
   if (!opts.adaptive) return opts.top * bubble.peak;
-  const members = memberPoints(request);
-  if (members.length === 0) return opts.top * bubble.peak;
-
   // Careful with units: `marchingSquares` takes an ABSOLUTE field value, so the computed
   // level must be converted back with the peak. Comparing a ratio against an absolute
   // level silently left the contour at the fixed default.
   let lowest = Infinity;
-  for (const p of members) {
-    const ratio = fieldRatioAt(bubble.field, bubble.peak, p.x, p.y);
+  let sawMember = false;
+  forEachMemberPoint(request, (x, y) => {
+    sawMember = true;
+    const ratio = fieldRatioAt(bubble.field, bubble.peak, x, y);
     if (ratio < lowest) lowest = ratio;
-  }
+  });
+  if (!sawMember) return opts.top * bubble.peak;
   if (!Number.isFinite(lowest)) return opts.top * bubble.peak;
   // 2% of headroom keeps a node whose value equals the level strictly inside.
   const fraction = Math.max(opts.floor, Math.min(opts.top, lowest * 0.98));
@@ -258,6 +320,30 @@ function pickOuterRing(ms: ContourResult): readonly Vec2[] | null {
   return best;
 }
 
+/** Andrew's monotone-chain hull (counter-clockwise, collinear points dropped). */
+function convexHullOf(points: readonly Vec2[]): Vec2[] {
+  if (points.length < 3) return points.map((p) => ({ x: p.x, y: p.y }));
+  const pts = points
+    .map((p) => ({ x: p.x, y: p.y }))
+    .sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: Vec2, a: Vec2, b: Vec2): number =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: Vec2[] = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: Vec2[] = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
 function signedArea2(ring: readonly Vec2[]): number {
   let sum = 0;
   const n = ring.length;
@@ -283,14 +369,3 @@ function pointInRingLocal(p: Vec2, ring: readonly Vec2[]): boolean {
   return wn !== 0;
 }
 
-/** Uniform decimation that keeps the ring within `target` vertices. */
-function decimateRing(ring: readonly Vec2[], target: number): Vec2[] {
-  if (ring.length <= target) return ring.map((p) => ({ x: p.x, y: p.y }));
-  const step = ring.length / target;
-  const out: Vec2[] = [];
-  for (let k = 0; k < target; k++) {
-    const idx = Math.min(ring.length - 1, Math.round(k * step));
-    out.push({ x: ring[idx].x, y: ring[idx].y });
-  }
-  return out;
-}

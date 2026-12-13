@@ -83,8 +83,3 @@ export interface ComputeBackend {
   dispose(): Promise<void>;
 }
 
-/** Scan a backend's capabilities without initialising it. */
-export interface BackendProbe {
-  readonly kind: string;
-  probe(): Promise<BackendCapabilities>;
-}

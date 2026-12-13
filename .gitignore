@@ -1,5 +1,6 @@
 node_modules
 dist
+.run/
 coverage
 .npmcache
 *.local
@@ -16,3 +17,4 @@ crate/compute-wasm/pkg
 # generated bundles for the real-browser test suites (rebuilt by the tests)
 packages/*/.browser-test
 packages/*/.browser-*
+packages/*/.gpu-test-bundle-extra

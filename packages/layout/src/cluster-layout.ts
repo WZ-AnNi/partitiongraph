@@ -1,4 +1,4 @@
-import type { ClusterId, ClusterState, NodeView, Vec2 } from "@partitiongraph/core";
+import type { ClusterId, ClusterState, NodeView } from "@partitiongraph/core";
 
 /**
  * Cluster-level layout.
@@ -92,7 +92,13 @@ export function stepClusterLayout(
   clusters: readonly ClusterState[],
   nodes: readonly NodeView[],
   previous: readonly ClusterMotion[] | null,
-  params: ClusterLayoutParams = DEFAULT_CLUSTER_PARAMS
+  params: ClusterLayoutParams = DEFAULT_CLUSTER_PARAMS,
+  /**
+   * Optional precomputed enclosing radius per cluster, aligned with `clusters`.
+   * `clusterRadius` filters the whole node array per cluster (O(clusters x nodes));
+   * callers that already have a cheap O(n) computation can provide the answer here.
+   */
+  precomputedRadii?: ArrayLike<number>
 ): ClusterStepResult {
   const n = clusters.length;
   const prevById = new Map<ClusterId, ClusterMotion>();
@@ -114,7 +120,7 @@ export function stepClusterLayout(
     py[i] = prev ? prev.y : c.centroidY;
     vx[i] = prev ? prev.vx : 0;
     vy[i] = prev ? prev.vy : 0;
-    rad[i] = Math.max(1, clusterRadius(c, nodes));
+    rad[i] = Math.max(1, precomputedRadii?.[i] ?? clusterRadius(c, nodes));
   }
 
   // Repulsion + target attraction.

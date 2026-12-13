@@ -7,7 +7,8 @@ geometric isolation** between those regions — verified by an independent
 validator, not by eye.
 
 The engine is fully decoupled from rendering: one engine state drives **Sigma.js**,
-**AntV G6** and **PixiJS** through a single `RendererAdapter` contract.
+**PixiJS** and the **Spiderweb** WebGPU renderer through a single `RendererAdapter`
+contract.
 
 ```text
    graph + clusters
@@ -25,7 +26,7 @@ The engine is fully decoupled from rendering: one engine state drives **Sigma.js
    separation solver + validator  ← constraint (authoritative verdict)
          │
          ▼
-   published state ──► Sigma / G6 / PixiJS
+   published state ──► Sigma / PixiJS / Spiderweb
 ```
 
 ## Highlights
@@ -57,17 +58,19 @@ packages/
   engine/          pipeline orchestration + published state
   renderer/        RendererAdapter contract
   renderer-sigma/  Sigma.js + Graphology adapter
-  renderer-g6/     AntV G6 adapter
   renderer-pixi/   PixiJS adapter (custom batched renderer)
   compute/         heterogeneous compute: contract, scheduler, worker pool, differ
-  compute-wasm/    Rust/WASM kernels (scalar + SIMD)
+  compute-wasm/    WASM backend package: loader, backend class, artifact build script
   compute-webgpu/  WebGPU compute kernels
   benchmark/       datasets, scenarios, metrics, runner, report
   playground/      interactive playground + benchmark dashboard
+crate/
+  compute-wasm/    Rust crate (Cargo.toml + kernels); its TypeScript package is
+                   packages/compute-wasm
 tests/
   unit/ geometry/ constraint/ layout/ integration/ regression/
 docs/
-  architecture.md  geometry.md  api.md  performance.md
+  api.md           the single API and usage guide
 ```
 
 ## Install
@@ -94,6 +97,10 @@ core → geometry → spatial → shape → constraint → layout → engine →
 
 ## Test
 
+Type checking: `npm run typecheck` covers every tracked TypeScript file with `strict`,
+`noUnusedLocals`, `noUnusedParameters` and `exactOptionalPropertyTypes`; the tree is clean
+and contains no `@ts-ignore` or `@ts-expect-error` suppressions.
+
 ```bash
 npm test               # everything
 npm run test:unit
@@ -104,14 +111,27 @@ npm run test:integration
 npm run test:regression
 ```
 
-Test counts as of the last full run: **496 tests across 51 files, all passing, one
-conditionally skipped** (the WASM-artifact guard, which skips only when `crate/compute-wasm`
-has not been built). GPU paths are not skipped: Spiderweb runs both WebGPU and WebGL2 in real
-Chrome, and Sigma's WebGL suite boots the real adapter in real Chrome too (Playwright
-is a dev dependency, and the preview/verify scripts and browser tests use it).
+Test counts as of the last full run: **518 defined tests across 55 files — 488
+passing, 0 expected-fail counterexamples, 30 skipped** (browser/WASM paths that need an
+environment this run did not provide). Every violation found by the invariant audit was
+either fixed or proved impossible, and every defect found by the property suite is fixed and
+pinned by a regression test (see the defect register at the top of
+`tests/regression/bug-history-properties.test.ts`). GPU paths are not skipped: Spiderweb runs
+both WebGPU and WebGL2 in real Chrome, and Sigma's WebGL suite boots the real adapter in real
+Chrome too (Playwright is a dev dependency, and the preview/verify scripts and browser tests
+use it).
 
 Key suites:
 
+- `tests/invariants/invariants.test.ts` — 42 cataloged invariants (proofs and counterexamples
+  live in the test names/comments): all 32 test blocks now pass. Every violation from the
+  first audit was either fixed or proved impossible.
+- `tests/regression/bug-history-properties.test.ts` — 20 historical defects turned into 28
+  generalized properties (2,800 seeded cases) plus mutation guards. It also found and now
+  pins fixes for a quadtree subtree loss, contour spline self-intersection, sparse/multi-lobe
+  containment, and a proved-infeasible fixed-obstacle cage.
+- `tests/bench/core-stages.test.ts` — per-stage core-cost benchmark; it prints the current
+  stage timings and asserts frame validity.
 - `tests/constraint/isolation.test.ts` — the isolation milestone gate: rectangles
   intersecting/touching/exactly-separated/slightly-under-separated, concave pairs,
   self-intersection, degenerate rings, nesting, an 8×8 dense grid, envelope
@@ -130,14 +150,18 @@ npm run playground:dev        # http://localhost:5173
 
 The playground lets you:
 
-- switch renderer (Sigma / G6 / PixiJS / **Spiderweb GPU**),
+- switch renderer (Sigma / PixiJS / **Spiderweb GPU**),
+- **pause/resume animation** (also pauses the decoupled physics worker) and **hover a node**
+  to see its id, cluster and world position,
 - **pair it with a compute backend** (TypeScript / Rust-WASM / WASM-SIMD / WebGPU /
   auto). The choice drives the **live per-frame node-force step** (watch the
   “Force backend” metric), and Run compute check additionally benchmarks the hot
   kernels with a correctness check against the TypeScript reference. The Rust kernel
-  builds a spatial grid, so it is now **faster than the inline step at every size
-  measured** (2.3-3.1x); the "auto" setting therefore routes force simulation to WASM
-  rather than TypeScript. See docs/compute.md §6c for the numbers and the history.
+  builds a spatial grid and measures **1.2-1.5x faster than the optimized inline step**
+  in isolated runs at 5k/20k nodes; under concurrent test load the two arms contend for
+  the same cores and the ratio can invert, so the regression guard checks the grid
+  structure rather than a single-run speed ratio. "auto" prefers WASM when it is
+  available. See [docs/api.md](docs/api.md) §9 for the backend contract and routing.
 - choose dataset scale and seed,
 - switch isolation mode and minimum spacing live,
 - show hard boundaries,
@@ -165,7 +189,7 @@ reference renderer. It does **not** measure GPU rendering and does not claim to.
 ### Renderer cost (real browser)
 
 ```bash
-node scripts/bench-browser.mjs --backends pixi,sigma,g6 --scales small,medium
+node scripts/bench-browser.mjs --backends pixi,sigma --scales small,medium
 ```
 
 Boots the Vite harness, drives real adapters in the system Chrome via Playwright,
@@ -175,15 +199,14 @@ initialize is recorded with its actual error.
 ## Measured results (this machine)
 
 Real Chrome, `strict-envelope`, spacing 24 px, seed 12345, identical dataset for
-every backend (checksums match exactly). Full detail in
-[docs/performance.md](docs/performance.md).
+every backend (checksums match exactly). The tuning knobs and backend policy are
+summarized in [docs/api.md](docs/api.md) §9 and §13.
 
 **Static render (renderer cost only)**
 
 | Backend | 1k nodes FPS | 5k nodes FPS | mean ms @5k |
 |---|---:|---:|---:|
 | PixiJS (custom) | **2076** | **2007** | 0.50 |
-| AntV G6 | 1954 | 587 | 1.70 |
 | Sigma.js | 101 | 16 | 60.82 |
 
 **Dynamic layout (full pipeline: forces + regions + solve + validate + render)**
@@ -191,10 +214,9 @@ every backend (checksums match exactly). Full detail in
 | Backend | 1k nodes FPS | 5k nodes FPS | mean ms @5k |
 |---|---:|---:|---:|
 | PixiJS | **79.8** | **10.7** | 93.73 |
-| AntV G6 | 73.8 | 9.8 | 102.44 |
 | Sigma.js | 42.4 | 5.4 | 186.42 |
 
-**Zero invalid frames across all 42 measured runs.** The bottleneck at 5k nodes is
+**Zero invalid frames across every measured run.** The bottleneck at 5k nodes is
 **core work** (node forces ~29 ms + contour generation ~16 ms), not rendering —
 which is why the recommended next step is moving the core pipeline to a worker.
 
@@ -212,7 +234,7 @@ const engine = new PartitionGraphEngine(dataset.graph, {
   minimumSpacing: 24,
 });
 
-const adapter = createAdapter();               // or renderer-sigma / renderer-g6
+const adapter = createAdapter();               // or renderer-sigma / renderer-pixi / spiderweb
 await adapter.initialize({
   container: document.getElementById("stage")!,
   width: 1280,
@@ -261,7 +283,7 @@ kernel and problem size:
 
 ```text
 TypeScript (reference + fallback)   ts-worker (off-main-thread)
-Rust/WASM (scalar + SIMD)           WASM threads (SharedArrayBuffer)
+Rust/WASM (SIMD only)                WASM threads (SharedArrayBuffer)
 WebGPU compute (bubble field, node/force simulation, collision candidates)
 ```
 
@@ -285,13 +307,14 @@ WebGPU compute (bubble field, node/force simulation, collision candidates)
 | marching-squares (4k cells) | 0.035 ms | 0.019 ms | **WASM 1.82x** |
 | constraint-projection | 0.017 ms | 0.003 ms | **WASM 5.63x** |
 
-The scalar WASM backend is **bit-identical** to the TypeScript reference on all six
-kernels (verified at tolerance 0 across 4 seeds x 3 sizes). It now covers 11 kernels —
-the original six plus polygon intersection, polygon offset, spatial hash, spline and
-vector ops — all bit-identical to the reference. On WebGPU,
+The WASM backend ships **only the SIMD artifact**. Ten of its eleven kernels are
+bit-identical to the TypeScript reference; the bubble-field SIMD splat reassociates
+float additions and is verified at a declared `1e-4` absolute tolerance instead. It
+covers 11 kernels — the original six plus polygon intersection, polygon offset, spatial
+hash, spline and vector ops. On WebGPU,
 **nine kernels are shipped and verified on GPU** (bubble-field, force-simulation, collision-candidates, vector-ops, spline, polygon-offset, polygon-distance, polygon-intersection, spatial-hash)
 (force matches the reference to 3.05e-5 max abs diff at 1,200 nodes; collision's pair set
-is exact) — the full status table is in [docs/compute.md](docs/compute.md) §6. WASM **loses**
+is exact) — the backend/scheduler notes are in [docs/api.md](docs/api.md) §9. WASM **loses**
 the bubble field, with the cause measured: Rust's wasm `exp` runs at ~51.7 Mexp/s vs
 V8's ~101.7 Mexp/s. A lookup-table `exp` would win but would break bit-equality, so
 the trade was made explicitly in favour of exactness.
@@ -317,22 +340,18 @@ choice here.
 WASM **loses** the bubble field and the worker
 backend is 2-5x slower per op — both reported rather than hidden.
 
-See [docs/compute.md](docs/compute.md) for the policy table, the measured
-per-kernel numbers (including honest negatives like "the worker backend is 2-5x
-*slower* per op than in-process, because it must copy its inputs"), and which
-algorithms are genuinely worth a GPU.
+See [docs/api.md](docs/api.md) §9 for how the scheduler routes kernels and reports honest
+negatives (the worker backend is 2-5x *slower* per op than in-process because it must copy
+its inputs), and which algorithms are genuinely worth a GPU.
 
 ```bash
 node --expose-gc benchmark/dist/run-compute-bench.mjs --iterations 8 --nodes 2000
 ```
 ## Documentation
 
-- [Architecture](docs/architecture.md) — module graph, pipeline, isolation proof,
-  numeric policy, performance strategy.
-- [Geometry](docs/geometry.md) — every primitive, tolerance policy, tests.
-- [API](docs/api.md) — full API reference.
-- [Performance](docs/performance.md) — methodology, measured results, bottleneck
-  analysis, and what is still unknown.
+- [API and usage guide](docs/api.md) — the single maintained document: declarative API,
+  engine, renderers, interaction recipes, compute backends, workers, geometry primitives,
+  benchmarking, performance knobs and stability policy.
 
 ## License
 

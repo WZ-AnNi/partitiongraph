@@ -24,7 +24,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 console.log("Engine benchmark (interleaved arms, warm-up discarded, median + spread)");
 const res = spawnSync(
   process.execPath,
-  [resolve(root, "node_modules/vitest/vitest.mjs"), "run", "tests/bench/engine-bench.test.ts"],
+  [resolve(root, "node_modules/vitest/vitest.mjs"), "run", "tests/bench/core-stages.test.ts"],
   { cwd: root, stdio: "inherit", encoding: "utf8" }
 );
 process.exitCode = res.status ?? 1;

@@ -1,16 +1,21 @@
 import {
   DATASET_SCALES,
   generateDataset,
-  NodeFlag,
-  type Dataset,
   type DatasetScale,
   type DatasetSpec,
   type GraphSnapshot,
   type Viewport,
 } from "@partitiongraph/core";
 import { PartitionGraphEngine, SimulationWorkerClient, SimFrameAdapter } from "@partitiongraph/engine";
-import { DEFAULT_THEME, type RenderFrame, type RendererAdapter, type RendererTheme } from "@partitiongraph/renderer";
-import type { FrameStats, PartitionGraphApp, PartitionGraphOptions, RendererName } from "./types.js";
+import {
+  DEFAULT_THEME,
+  NodeHoverTracker,
+  type RenderFrame,
+  type RendererAdapter,
+  type RendererTheme,
+} from "@partitiongraph/renderer";
+import { FrameLoop } from "./frame-loop.js";
+import type { PartitionGraphApp, PartitionGraphOptions, RendererName } from "./types.js";
 
 /**
  * Load a renderer adapter lazily.
@@ -32,12 +37,8 @@ async function loadAdapter(name: RendererName): Promise<RendererAdapter> {
       const mod = await import("@partitiongraph/renderer-sigma");
       return mod.createAdapter();
     }
-    case "g6": {
-      const mod = await import("@partitiongraph/renderer-g6");
-      return mod.createAdapter();
-    }
     default:
-      throw new Error(`Unknown renderer "${String(name)}". Expected spiderweb | pixi | sigma | g6.`);
+      throw new Error(`Unknown renderer "${String(name)}". Expected spiderweb | pixi | sigma.`);
   }
 }
 
@@ -115,7 +116,6 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
   let simAdapter = new SimFrameAdapter();
   let lastSimVersion = -1;
   let simReady = false;
-  let lastSimTickMs = 0;
 
   const disposeSim = (): void => {
     simClient?.dispose();
@@ -144,7 +144,16 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
   };
 
   // --- interaction ---------------------------------------------------------
+  // Hover transitions are deduplicated by the adapter; keep the latest id for the
+  // public `hoveredNode` getter and forward user callbacks.
+  let hoveredNode: number | null = null;
+  const hover = new NodeHoverTracker((id, x, y) => {
+    hoveredNode = id;
+    options.onNodeHover?.(id, x, y);
+  });
+
   const handlers = {
+    onNodeHover: (id: number | null, x: number, y: number) => hover.update(id, x, y),
     onDragStart: (id: number) => {
       if (options.decoupled && simClient) simClient.beginDrag(id);
       else engine.beginDrag(id);
@@ -187,12 +196,9 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
   };
 
   // --- frame loop ----------------------------------------------------------
-  let running = false;
-  let rafHandle = 0;
   let frameBusy = false;
   let destroyed = false;
   let fps = 0;
-  let lastFrameMs = 16.7;
   /** Timestamp of the previous frame, for real (wall-clock) FPS. */
   let lastFrameAt = 0;
   let readyFired = false;
@@ -206,13 +212,11 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
     lastFrameAt = at;
     const inst = spacing > 0 ? 1000 / spacing : 0;
     fps = fps === 0 ? inst : fps * 0.9 + inst * 0.1;
-    lastFrameMs = workMs;
     options.onFrame?.({ fps, frameMs: workMs, nodes, edges, drawCalls, version });
   };
 
   const frame = (): void => {
-    if (!running || destroyed) return;
-    rafHandle = requestAnimationFrame(frame);
+    if (destroyed) return;
     const t0 = performance.now();
 
     if (options.decoupled && simClient && simReady && simClient.latestFrame) {
@@ -221,7 +225,6 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
       const contentChanged = simFrame.version !== lastSimVersion;
       if (contentChanged) {
         lastSimVersion = simFrame.version;
-        lastSimTickMs = simFrame.tickMs;
       }
       const viewport = { ...engine.viewport, width, height };
       adapter.applyFrame(visibleEdges(simAdapter.adapt(simFrame, viewport, contentChanged)));
@@ -254,6 +257,16 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
     }
   };
 
+  const loop = new FrameLoop(
+    {
+      request: (callback) => requestAnimationFrame(callback),
+      cancel: (handle) => cancelAnimationFrame(handle),
+    },
+    frame
+  );
+  /** Whether the simulation worker (decoupled mode) has been started at least once. */
+  let simStarted = false;
+
   const fireReady = (): void => {
     if (readyFired) return;
     readyFired = true;
@@ -278,6 +291,9 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
       adapter.setGraph(engine.getSnapshot());
       lastSimVersion = -1;
       startSimulation();
+      // Keep the paused state across a dataset swap: startSimulation() resumes
+      // the worker unconditionally.
+      if (loop.isPaused) simClient?.pause();
     },
 
     async useRenderer(name) {
@@ -286,6 +302,8 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
       adapter = next;
       await adapter.initialize({ container, handlers, theme, width, height, dpr });
       adapter.setGraph(engine.getSnapshot());
+      // The previous adapter's hover state must not survive the switch.
+      hover.clear(engine.viewport.x, engine.viewport.y);
     },
 
     setTheme(patch) {
@@ -308,16 +326,40 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
     },
 
     start() {
-      if (running || destroyed) return;
-      running = true;
-      startSimulation();
-      rafHandle = requestAnimationFrame(frame);
+      if (destroyed) return;
+      if (!simStarted) {
+        simStarted = true;
+        startSimulation();
+      }
+      loop.start();
     },
 
     stop() {
-      running = false;
-      if (rafHandle) cancelAnimationFrame(rafHandle);
-      rafHandle = 0;
+      loop.stop();
+    },
+
+    pause() {
+      if (!loop.isActive) return;
+      loop.pause();
+      if (options.decoupled && simClient) simClient.pause();
+    },
+
+    resume() {
+      if (!loop.isPaused) return;
+      loop.resume();
+      if (options.decoupled && simClient) simClient.run(-1);
+    },
+
+    get paused() {
+      return loop.isPaused;
+    },
+
+    get running() {
+      return loop.isActive;
+    },
+
+    get hoveredNode() {
+      return hoveredNode;
     },
 
     renderOnce() {
@@ -333,8 +375,7 @@ export async function createPartitionGraph(options: PartitionGraphOptions): Prom
 
     destroy() {
       destroyed = true;
-      running = false;
-      if (rafHandle) cancelAnimationFrame(rafHandle);
+      loop.stop();
       disposeSim();
       try { adapter.destroy(); } catch { /* ignore */ }
     },

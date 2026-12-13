@@ -19,7 +19,7 @@
  *     instead of silently falling back.
  */
 
-export type BackendKind = "typescript" | "ts-worker" | "wasm" | "wasm-simd" | "wasm-threads" | "webgpu";
+export type BackendKind = "typescript" | "ts-worker" | "wasm-simd" | "wasm-threads" | "webgpu";
 
 /** Capability flags a backend advertises. */
 export interface BackendCapabilities {

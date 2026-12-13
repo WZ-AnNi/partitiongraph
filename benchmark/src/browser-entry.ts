@@ -72,7 +72,6 @@ async function loadOptional(specifier: string): Promise<{ createAdapter: () => u
 async function loadAdapterFactory(name: string): Promise<AdapterFactory | null> {
   switch (name) {
     case "sigma":
-    case "g6":
     case "pixi":
     case "spiderweb": {
       const mod = await loadOptional(backendUrl(name));
@@ -141,7 +140,7 @@ function browserBackend(name: string): BenchmarkBackend {
   return {
     name,
     availability() {
-      if (name === "pixi" || name === "sigma" || name === "g6") {
+      if (name === "pixi" || name === "sigma") {
         // Canvas/WebGL-capable backends need a real GPU or 2D context; check it up
         // front rather than failing in the middle of a measured run.
         const canvas = document.createElement("canvas");
@@ -253,7 +252,7 @@ window.__PARTITIONGRAPH_BENCH__ = {
   run: runBrowserBenchmark,
   async capabilities() {
     const out: Record<string, { available: boolean; reason?: string }> = {};
-    for (const name of ["sigma", "g6", "pixi", "spiderweb", "mock"]) {
+    for (const name of ["sigma", "pixi", "spiderweb", "mock"]) {
       const avail = browserBackend(name).availability();
       if (avail.available && name !== "mock") {
         // Probe the module so an unbundlable/unbuilt backend is reported here

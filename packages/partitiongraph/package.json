@@ -33,8 +33,7 @@
   "peerDependencies": {
     "@partitiongraph/spiderweb": "*",
     "@partitiongraph/renderer-pixi": "*",
-    "@partitiongraph/renderer-sigma": "*",
-    "@partitiongraph/renderer-g6": "*"
+    "@partitiongraph/renderer-sigma": "*"
   },
   "peerDependenciesMeta": {
     "@partitiongraph/spiderweb": {
@@ -44,9 +43,6 @@
       "optional": true
     },
     "@partitiongraph/renderer-sigma": {
-      "optional": true
-    },
-    "@partitiongraph/renderer-g6": {
       "optional": true
     }
   }

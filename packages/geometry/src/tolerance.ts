@@ -44,31 +44,9 @@ export const DEFAULT_TOLERANCE: ToleranceConfig = {
 /** A globally mutable tolerance used by hot paths that cannot thread config. */
 let activeTolerance: ToleranceConfig = DEFAULT_TOLERANCE;
 
-export function getTolerance(): ToleranceConfig {
-  return activeTolerance;
-}
-
-export function setTolerance(tol: Partial<ToleranceConfig>): ToleranceConfig {
-  activeTolerance = { ...activeTolerance, ...tol };
-  return activeTolerance;
-}
-
-export function resetTolerance(): ToleranceConfig {
-  activeTolerance = DEFAULT_TOLERANCE;
-  return activeTolerance;
-}
-
 /** Absolute epsilon scaled by the magnitude of the operands. */
 export function relativeEps(scale: number): number {
   return Math.max(activeTolerance.abs, Math.abs(scale) * activeTolerance.rel);
-}
-
-export function nearlyEqual(a: number, b: number, eps: number = activeTolerance.abs): boolean {
-  return Math.abs(a - b) <= eps;
-}
-
-export function nearlyZero(a: number, eps: number = activeTolerance.abs): boolean {
-  return Math.abs(a) <= eps;
 }
 
 export function clamp(v: number, lo: number, hi: number): number {
